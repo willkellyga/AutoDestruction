@@ -10,6 +10,7 @@ export const leaving = () => left;
 export function onLeave(f) { jobs.push(f); }
 export function leavePage() {
   if (left) return; left = true;
+  if (window.__adCrumb) window.__adCrumb.leave('game');   // (crash breadcrumbs, page.html: a pagehide has already said 'gone')
   for (const f of jobs) { try { f(); } catch (e) { /* gone already */ } }
 }
 addEventListener('pagehide', leavePage);

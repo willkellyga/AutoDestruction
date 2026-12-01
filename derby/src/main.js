@@ -884,6 +884,7 @@ function over(title, lines = [], scrap = 0, more = null, sheet = null) {
   overMore = more; $('over').classList.toggle('more', !!more); $('over-go').className = more ? 'alt' : 'go';
   if (more) $('over-more').textContent = more.label || 'Keep going';
   game.state = 'over'; game.scrap += scrap; hint(null);
+  if (window.__adCrumb) window.__adCrumb.over();
   // the first round ever pays a bonus, enough for the next part (goal.js); from here on this browser has played
   const bonus = save.played ? 0 : firstBonus(save, game.scrap);
   game.scrap += bonus; save.played = true; keepSave(save); coach.reset();
@@ -1535,6 +1536,7 @@ function firstVisit() {
 function startGame(auto) {
   learn.dismiss();   // (online, the round can start while the how-to-play card is still up)
   initAudio(); $('menu').hidden = true; game.state = 'play';
+  if (window.__adCrumb) window.__adCrumb.round(() => game.state === 'play' || game.state === 'dead');   // (crash breadcrumbs, page.html)
   game.scrap0 = save.scrap;   // (what the round earns is shown on the results card)
   for (const k in did) did[k] = false; coach.reset();
   // phones and tablets: the whole screen for the round, where the browser allows it (a tap on Start counts as asking)

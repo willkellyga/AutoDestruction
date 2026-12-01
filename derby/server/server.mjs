@@ -7,18 +7,20 @@
 //   index.html   no-cache with an ETag: the browser asks every time, and gets "not modified" until a new build lands
 //   sfx/*        named after their content (crunch-3f9a1c02be.mp3), so a name never changes what it holds: kept a year,
 //                immutable, never asked about again; a changed sound is a new name the new page asks for
-// Each file is compressed once as it is read, Brotli for browsers that take it and gzip for the rest (mp3s are left
-// as they are: they don't get smaller). Also /healthz and /stats (counts only), and the device reports (reports.mjs):
-// POST /report from every game page, kept in $DATA_DIR/reports.jsonl, shown on /host (behind HOST_KEY on Fly.io), and the
-// rooms' event log, $DATA_DIR/events.jsonl.
+// Each file that gets smaller is sent zipped, Brotli for browsers that take it and gzip for the rest, from the copies the
+// build made beside it (index.html.br, index.html.gz: derby/build.mjs). Nothing is compressed here: Monster Mayhem's
+// 256 MB server was killed doing that at start-up. (A build without them, NOCOMPRESS=1, is sent as it is.) Also /healthz
+// and /stats (counts only), the device reports (reports.mjs): POST /report from every game page, kept in
+// $DATA_DIR/reports.jsonl, shown on /host (behind HOST_KEY on Fly.io), the crash breadcrumbs (crumbs.mjs): POST /crumb,
+// kept as e:"crumb" lines in the rooms' event log, $DATA_DIR/events.jsonl (aggregate only, no GET route).
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { attachRelay } from './relay.mjs';
 import { makeReports } from './reports.mjs';
+import { makeCrumbs } from './crumbs.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIR = process.env.GAME_DIR ? path.resolve(process.env.GAME_DIR) : path.join(here, '../dist/web');
@@ -26,19 +28,14 @@ const PORT = +process.env.PORT || 8080;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' };
 const SQUEEZE = new Set(['.html', '.wav']);
 
-// the folder, read again when a new build lands (index.html's time changes): every file in memory with its zipped
-// copies (the page is about 2 MB, about 620 KB in Brotli; the sounds about 2.5 MB)
+// the folder, read again when a new build lands (index.html's time changes): every file in memory with the zipped
+// copies the build made (the page is about 3 MB, about 700 KB in Brotli; the sounds about 2.5 MB)
 let site = { at: -1, files: null };
+const maybe = (f) => { try { return fs.readFileSync(f); } catch (e) { return null; } };
 function load(rel) {
-  const raw = fs.readFileSync(path.join(DIR, rel)), ext = path.extname(rel);
+  const full = path.join(DIR, rel), raw = fs.readFileSync(full), ext = path.extname(rel);
   const f = { raw, type: TYPES[ext] || 'application/octet-stream', tag: '"' + crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) + '"', page: rel === 'index.html' };
-  if (SQUEEZE.has(ext)) {
-    // a quick Brotli straight away (a quarter of a second for the page), then the smallest one, in the background (a few seconds)
-    const br = (q) => ({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: q, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length } });
-    f.br = zlib.brotliCompressSync(raw, br(9));
-    f.gz = zlib.gzipSync(raw, { level: 9 });
-    zlib.brotliCompress(raw, br(11), (e, best) => { if (!e && best.length < f.br.length) f.br = best; });
-  }
+  if (SQUEEZE.has(ext)) { f.br = maybe(full + '.br'); f.gz = maybe(full + '.gz'); }
   return f;
 }
 function files() {
@@ -47,7 +44,7 @@ function files() {
     if (at !== site.at) {
       const m = new Map([['/', load('index.html')]]); m.set('/index.html', m.get('/'));
       let sfx = []; try { sfx = fs.readdirSync(path.join(DIR, 'sfx')); } catch (e) { /* a build with no sounds */ }
-      for (const n of sfx) if (/^[\w.-]+$/.test(n)) m.set('/sfx/' + n, load('sfx/' + n));
+      for (const n of sfx) if (/^[\w.-]+$/.test(n) && !/\.(br|gz)$/.test(n)) m.set('/sfx/' + n, load('sfx/' + n));
       site = { at, files: m };
     }
   } catch (e) { return null; }
@@ -77,9 +74,11 @@ function keepEvent(obj) {
 }
 keepEvent({ at: Date.now(), e: 'start', build: BUILD, release: process.env.FLY_MACHINE_VERSION || null, node: process.version });
 
+const crumbs = makeCrumbs({ build: BUILD, keep: keepEvent });
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x'), p = url.pathname;
   if (reports.handle(req, res, url)) return;
+  if (crumbs.handle(req, res, url)) return;
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
   if (p === '/healthz') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('ok'); }
   if (p === '/stats') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify(relay.stats())); }
@@ -92,7 +91,7 @@ const server = http.createServer((req, res) => {
   const take = req.headers['accept-encoding'] || '';
   const enc = f.br && /\bbr\b/.test(take) ? 'br' : f.gz && /\bgzip\b/.test(take) ? 'gzip' : null;
   const bytes = enc === 'br' ? f.br : enc === 'gzip' ? f.gz : f.raw;
-  res.writeHead(200, { 'content-type': f.type, 'content-length': bytes.length, 'cache-control': keep, etag: f.tag, ...(f.br ? { vary: 'accept-encoding' } : {}), ...(enc ? { 'content-encoding': enc } : {}) });
+  res.writeHead(200, { 'content-type': f.type, 'content-length': bytes.length, 'cache-control': keep, etag: f.tag, ...(f.br || f.gz ? { vary: 'accept-encoding' } : {}), ...(enc ? { 'content-encoding': enc } : {}) });
   return res.end(req.method === 'HEAD' ? undefined : bytes);
 });
 const relay = attachRelay(server, { log: stamp, event: (e, o) => keepEvent({ at: Date.now(), e, ...o }) });
