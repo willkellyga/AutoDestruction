@@ -903,6 +903,86 @@ body.racing.touch #hint { top: 128px; }
   <div class="ld-meter"><div class="ld-bar"><div class="ld-fill" id="ld-fill"><i></i></div></div><div class="ld-row"><span id="ld-what">Loading the game</span><b id="ld-pct">0%</b></div></div>
 </div>
 <script>
+// Crash breadcrumbs (Monster Mayhem's crumb.js, 2026-11-29). iOS stops a page that runs out of memory with no error at
+// all, so each page writes the last step it reached to this browser's storage as it goes. If the next page finds that
+// the last one neither left nor was told it could, it says "died at step X" (or "away": it stopped while hidden, which
+// may be iOS putting a background tab to sleep, not a crash). One small line goes to the server for each start, each ok
+// (30 s of play, or the results card), each left (gone before the round counted) and each died/away, so the server's
+// event log can say died / start by build, device and step. Nothing personal: no ids, names or addresses, just these
+// fields; the server keeps totals only and has no way to read them back (derby/server/crumbs.mjs, read them with
+// derby/tools/crumbs.mjs on the machine). Only from our own server (http/https), and ?report=0 turns it off.
+(function () {
+  var on = /^https?:$/.test(location.protocol) && !/[?&]report=0\b/.test(location.search);
+  var KEY = 'ad-crumbs', BUILD = '/*@build*/', T0 = Date.now();
+  var ua = navigator.userAgent, ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  var os = ipad || /iPhone|iPod/.test(ua) ? 'ios' : /Android/.test(ua) ? 'android' : 'other';
+  var dev = ipad || (/Android/.test(ua) && !/Mobile/.test(ua)) ? 'tablet' : os !== 'other' ? 'phone' : 'computer';
+  var app = /GSA\/|FBAN|FBAV|Instagram/.test(ua) ? 'inapp' : 'web';
+  var q = new URLSearchParams(location.search);
+  var me = { s: 'page', map: (q.get('map') || 'home').slice(0, 16), online: q.has('mp') ? 1 : 0, b: BUILD, hid: document.hidden ? 1 : 0, beat: T0, ok: 0 };
+  var tab = ''; try { tab = sessionStorage.getItem('ad-tab') || ''; if (!tab) { tab = Math.random().toString(36).slice(2, 8); sessionStorage.setItem('ad-tab', tab); } } catch (e) { tab = 'x'; }
+  var dead = false;   // set once the server says no (not our server): nothing more is sent from this page
+  function send(kind, c, extra) {
+    if (!on || dead) return;
+    var body = JSON.stringify(Object.assign({ k: kind, s: c.s, map: c.map, online: c.online, t: Math.round((c.t || 0) * 10) / 10, b: c.b, dev: dev, os: os, app: app }, extra || {}));
+    try {
+      if (kind === 'left' && navigator.sendBeacon) { navigator.sendBeacon('/crumb', body); return; }
+      fetch('/crumb', { method: 'POST', body: body, keepalive: true, headers: { 'content-type': 'text/plain' } }).then(function (r) { if (!r.ok) dead = true; }, function () {});
+    } catch (e) { /* no network */ }
+  }
+  function readAll() { try { return JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function writeMe() {
+    me.beat = Date.now(); me.t = (me.beat - T0) / 1000; me.hid = document.hidden ? 1 : 0;
+    try { var all = readAll(); all[tab] = me; localStorage.setItem(KEY, JSON.stringify(all)); } catch (e) { /* private mode: no crumbs */ }
+  }
+  // the last pages: ours (this tab) that never said goodbye, or another tab's that went quiet over 12 s ago
+  try {
+    var all = readAll(), now = Date.now(), changed = false;
+    for (var k in all) {
+      var c = all[k];
+      if (!c || typeof c !== 'object' || now - (c.beat || 0) > 864e5) { delete all[k]; changed = true; continue; }
+      if (c.live && (k === tab || now - c.beat > 12000)) { send(c.hid ? 'away' : 'died', c); delete all[k]; changed = true; }
+    }
+    if (changed) localStorage.setItem(KEY, JSON.stringify(all));
+  } catch (e) { /* none */ }
+  me.live = 1; writeMe(); send('start', me);
+  var beat = setInterval(writeMe, 5000);
+  document.addEventListener('visibilitychange', writeMe);
+  var played = 0, playing = null, lastTick = 0, MILESTONES = [10, 30, 60, 120, 180, 240, 360, 600];
+  function step(s) { if (me.s === s) return; me.s = s; writeMe(); }
+  function ok() { if (me.ok) return; me.ok = 1; writeMe(); send('ok', me); }
+  // the game's side (derby/src/main.js): steps as it loads, the round's start (with a way to tell whether it is being
+  // played right now), the results card, and leaving
+  window.__adCrumb = {
+    step: step,
+    where: function (map, online) { if (map) me.map = String(map).slice(0, 16); if (online !== undefined) me.online = online ? 1 : 0; writeMe(); },
+    round: function (isPlaying) {
+      playing = isPlaying; played = 0; lastTick = performance.now(); step('round');
+      clearInterval(beat); beat = setInterval(function () {
+        var t = performance.now(), dt = (t - lastTick) / 1000; lastTick = t;
+        if (!document.hidden && playing && playing() && dt < 10) {
+          played += dt;
+          for (var i = MILESTONES.length - 1; i >= 0; i--) if (played >= MILESTONES[i]) { if (me.s !== 'play ' + MILESTONES[i]) { step('play ' + MILESTONES[i]); if (MILESTONES[i] >= 30) ok(); } break; }
+        }
+        writeMe();
+      }, 2500);
+    },
+    over: function () { step('over'); ok(); },
+    // via: 'game' (the game's own way out: another map, the next round, home) or 'gone' (closed, back button, app switch)
+    leave: function (via) {
+      if (!me.live) return;
+      me.live = 0; clearInterval(beat);
+      // gone before the round counted: during the load, in a round under 30 s, or closed at a map's start card (not the
+      // home screen, and not the game moving on to another page from a menu)
+      var early = !me.ok && (/^(page|build|built|round)$/.test(me.s) || /^play /.test(me.s) || (me.s === 'frame' && via === 'gone' && me.map !== 'home'));
+      if (early) send('left', me, { via: via });
+      writeMe();
+    },
+  };
+  addEventListener('pagehide', function () { window.__adCrumb.leave('gone'); });
+})();
+</script>
+<script>
 // The loading screen's bar. It runs as soon as the page has this far, while the rest of the page (the game's code) is still
 // on its way. Three steps, each one moved on by the code when it gets there: the page arriving, the map being built
 // (build.mjs's start-up calls at('build')), and the sounds (main.js calls built() once the map is up; the served build
@@ -978,6 +1058,7 @@ body.racing.touch #hint { top: 128px; }
   window.__adLoad = {
     at: function (step) {
       if (step !== 'build') return;
+      if (window.__adCrumb) window.__adCrumb.step('build');
       tBuild = performance.now(); took.page = Math.round(tBuild - t0);
       var what = 'Building the map'; try { what = sessionStorage.getItem('ad-load-what') || what; sessionStorage.removeItem('ad-load-what'); } catch (e) { /* the plain words */ }
       go(0.3, what, 0.85, took.build * 1.15);
@@ -985,6 +1066,7 @@ body.racing.touch #hint { top: 128px; }
     // the map is up: the sounds next (sounds() says how many are in of how many asked), then off once a frame is drawn
     built: function (sounds) {
       if (tBuild) { took.build = Math.round(performance.now() - tBuild); keep(); }
+      if (window.__adCrumb) window.__adCrumb.step('built');
       go(0.86, 'Loading sounds', 0, 0);
       var tS = performance.now();
       clearInterval(poll);
@@ -1002,6 +1084,7 @@ body.racing.touch #hint { top: 128px; }
   function finish() {
     requestAnimationFrame(function () { requestAnimationFrame(function () {
       go(1, 'Ready', 0, 0); P.textContent = '100%';
+      if (window.__adCrumb) window.__adCrumb.step('frame');
       L.classList.add('out'); setTimeout(function () { L.hidden = true; }, 420);
     }); });
   }

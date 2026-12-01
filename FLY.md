@@ -2,7 +2,7 @@
 
 `derby/server/server.mjs` hands out the game page and runs the lobby and the round relay (`derby/server/relay.mjs`,
 copied from Monster Mayhem's `playtest/relay.mjs` and changed for cars). `Dockerfile` builds the page and the server;
-`fly.toml` runs it on one always-on machine (shared-cpu-1x, 256 MB, region iad): about $2 a month plus a little for
+`fly.toml` runs it on one always-on machine (shared-cpu-1x, 512 MB, region iad): about $3 a month plus a little for
 traffic. It is an app of its own, so deploying it never touches Monster Mayhem's.
 
 ## Once: the app (on the Mac, in Terminal)
@@ -64,3 +64,14 @@ then open http://localhost:8080 in two browsers (or one normal window and one pr
 
 A copy of the page served from somewhere else (CrazyGames, say) can still play online: build it with
 `AD_SERVER=wss://<app name>.fly.dev/ws node derby/build.mjs`, or open it with `?server=wss://<app name>.fly.dev`.
+
+## Crash breadcrumbs
+
+Each game page sends a small line to `POST /crumb` for each start, ok, left (gone before the round counted), died (the
+last page stopped without leaving: on iOS, almost always out of memory) and away (it stopped while hidden). They land
+in `/data/events.jsonl` as `e:"crumb"` lines; there is no web page for them. To see the totals:
+
+    fly ssh console -a auto-destruction -C "node /app/derby/tools/crumbs.mjs /data/events.jsonl"
+
+died / start is the crash rate. A death is only counted when the game is opened again on that device, so treat it as
+a floor.

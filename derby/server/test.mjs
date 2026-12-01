@@ -38,11 +38,19 @@ try {
   await post({ id: 'ipad1', device: 'iPad', fps: 44 }); await post('not a report'); await wait(200);
   const list = await (await fetch(base + '/reports')).json();
   ok(list.length === 1 && list[0].fps === 44 && list[0].crashes === 1, 'the host sees the last report and one crash');
-  // (written through the same thread pool as the server's start-up Brotli of the page, so it can land a few seconds late)
   let lines = [];
   for (let i = 0; i < 150 && lines.length < 2; i++) { await wait(100); try { lines = fs.readFileSync(path.join(DATA, 'reports.jsonl'), 'utf8').trim().split('\n').filter(Boolean); } catch (e) { /* not yet */ } }
   ok(lines.length === 2, 'both reports are kept in reports.jsonl (' + lines.length + ')');
   ok((await fetch(base + '/host')).status === 200, 'the host page opens at home (no HOST_KEY)');
+  console.log('Crash breadcrumbs');
+  const crumb = (d) => fetch(base + '/crumb', { method: 'POST', body: typeof d === 'string' ? d : JSON.stringify(d) });
+  ok((await crumb({ k: 'died', s: 'play 60', map: 'empire', online: 1, t: 71.4, b: 'abc123', dev: 'phone', os: 'ios', app: 'web', name: 'Will', id: 'x1' })).status === 204, 'a crumb is taken');
+  await crumb({ k: 'hello', s: 'page' }); await crumb('not a crumb'); await crumb({ k: 'start', s: '<script>', dev: 'toaster' });
+  ok((await fetch(base + '/crumb')).status === 405, 'crumbs cannot be read back');
+  let cr = [];
+  for (let i = 0; i < 30 && cr.length < 2; i++) { await wait(100); try { cr = fs.readFileSync(path.join(DATA, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.e === 'crumb'); } catch (e) { /* not yet */ } }
+  ok(cr.length === 2 && cr[0].k === 'died' && cr[0].s === 'play 60' && cr[0].t === 71.4 && cr[0].dev === 'phone', 'crumbs land in the event log (' + cr.length + ')');
+  ok(!('name' in cr[0]) && !('id' in cr[0]) && cr[1].s === undefined && cr[1].dev === undefined, 'only the known fields and plain values are kept');
   console.log('Quick play, one tap');
   // (short waits: AD_WAIT etc. below)
   const a = [1, 2].map((i) => new Client('r' + i, 'Racer' + i, 'lobby', { key: 'k' + i, room: 'quick:race', touch: i === 1 }));

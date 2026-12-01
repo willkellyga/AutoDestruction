@@ -9,7 +9,8 @@
 // The town's meshing worker (src/mesh-worker.js) is bundled first, the way build.py does it, because src/sim.js
 // carries it as text from dist/mesh-worker.wtxt.
 import { build } from 'esbuild';
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync } from 'node:fs';
+import { brotliCompressSync, gzipSync, constants as Z } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 const here = new URL('.', import.meta.url).pathname, root = here + '../';
@@ -45,9 +46,24 @@ let loadCars = 'null'; try { loadCars = readFileSync(here + 'src/loadcars.json',
 const page = readFileSync(here + 'src/page.html', 'utf8').replace('/*@fonts*/', () => fontCss).replace('/*@loadcars*/null', () => loadCars);
 const [head, rest] = page.split('</style>\n');
 const doc = (js) => '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">\n' + head + '</style>\n</head>\n<body>\n' + rest + '\n<script>' + js + '</script>\n</body>\n</html>\n';
-const js = await bundle(false), body = page + '\n<script>' + js + '</script>\n';
+// the build's number for the crash breadcrumbs (page.html): the first 6 characters of the code's hash
+const stamp = (html, js) => html.replace('/*@build*/', createHash('sha256').update(js).digest('hex').slice(0, 6));
+const js = await bundle(false), body = stamp(page + '\n<script>' + js + '</script>\n', js);
 writeFileSync(out + 'auto-destruction-artifact.html', body);
-writeFileSync(out + 'auto-destruction.html', doc(js));
-const web = doc(await bundle(true));
+writeFileSync(out + 'auto-destruction.html', stamp(doc(js), js));
+const webJs = await bundle(true), web = stamp(doc(webJs), webJs);
 writeFileSync(out + 'web/index.html', web);
-console.log('built', Math.round(body.length / 1024), 'KB; served copy', Math.round(web.length / 1024), 'KB + sounds in dist/web/sfx');
+// Compressed copies beside each file that gets smaller (the page and the .wav sounds; mp3s don't): name.br (Brotli at its
+// best, 11) and name.gz. The server sends these as they are. Monster Mayhem's 256 MB server was killed (502s) by doing
+// this at start-up, so it is done here, once, on the build machine (NOCOMPRESS=1 skips it for a quick local build).
+let squeezed = 0;
+if (!process.env.NOCOMPRESS) {
+  const squeeze = (f) => {
+    const raw = readFileSync(f);
+    const br = brotliCompressSync(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } });
+    writeFileSync(f + '.br', br); writeFileSync(f + '.gz', gzipSync(raw, { level: 9 })); squeezed += br.length;
+  };
+  squeeze(out + 'web/index.html');
+  for (const n of readdirSync(sfxDir)) if (/\.wav$/.test(n)) squeeze(sfxDir + n);
+}
+console.log('built', Math.round(body.length / 1024), 'KB; served copy', Math.round(web.length / 1024), 'KB + sounds in dist/web/sfx' + (squeezed ? '; Brotli copies ' + Math.round(squeezed / 1024) + ' KB' : ''));

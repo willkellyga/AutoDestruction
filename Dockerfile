@@ -11,6 +11,7 @@ FROM node:22-slim
 WORKDIR /app
 COPY --from=build /app/derby/server ./derby/server
 COPY --from=build /app/derby/dist/web ./derby/dist/web
+COPY --from=build /app/derby/tools/crumbs.mjs ./derby/tools/crumbs.mjs
 ENV NODE_ENV=production PORT=8080
 EXPOSE 8080
 CMD ["node", "derby/server/server.mjs"]
