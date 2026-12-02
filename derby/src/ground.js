@@ -443,6 +443,9 @@ export function makeGround({ scene, renderer, MAP, mobile }) {
     // the drawing context lost and given back (main.js): a render target's picture is gone with it, and what is left in its
     // place is whatever the card had (rainbow stripes over the road in Safari's engine), so the ruts start again from clean
     glBack() {
+      // the painted floor again too: in Safari's engine a big canvas (4096 across) came back from a lost context as pale
+      // stripes, its picture apparently lost with the graphics process (Will's Mac, 2026-12-02); 2048 came back whole
+      try { const c2 = MAP.ground(); if (c2 && c2.width === cv.width && c2.height === cv.height) { tex.image = c2; tex.needsUpdate = true; } } catch (e) { /* the old canvas stays */ }
       if (!rt) return;
       const vis = [fader.visible, stamps.visible, copier.visible]; fader.visible = stamps.visible = copier.visible = false;
       into(rt, true);
