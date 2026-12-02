@@ -242,6 +242,7 @@ canvas.addEventListener('webglcontextrestored', () => {
   glLost();     // the cars' parts are built again when next drawn (units/src/voxpart.js)
   civ.glLost(); // the parked cars' models and the far copies (src/civilians.js)
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  if (floor.glBack) floor.glBack();   // the ground's ruts, drawn into a texture of their own: cleared (ground.js)
 });
 const cube = (x, y, z, vx, vy, vz, c, s) => debris.spawn(x, y, z, vx, vy, vz, c, s);
 // cars dent, their panels work loose and tear off, and they smoke as they are hurt (crumple.js)
