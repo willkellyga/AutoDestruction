@@ -10,7 +10,8 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { WX, WZ, WY, CITY, solid, bodies, ownerAt, idx } from '../../src/world.js';
 import * as world from '../../src/world.js';
 import { look } from '../../src/mesh.js';
-import { hooks, stats, cfg, initSim, stepSim, blast, explode, setFocus, setParticleScale, sparks, dust, stopMeshWorker, meshWorkerNow } from '../../src/sim.js';
+import { hooks, stats, cfg, initSim, stepSim, blast, explode, setFocus, setParticleScale, sparks, dust, stopMeshWorker, meshWorkerNow, gpuReset } from '../../src/sim.js';
+import { glLost } from '../../units/src/voxpart.js';
 import { makeCivilians } from '../../src/civilians.js';
 import { makeMixer } from '../../src/sfx.js';
 import { DEFAULT_TRIMS } from '../../src/sfx-trims.js';
@@ -230,6 +231,18 @@ let savedT = 0;
 const fakeMon = { x: -9999, y: 0, z: -9999, S: 1, hp: 1e9, maxHp: 1e9, chargeT: 0, hurtT: 0, yaw: 0 };
 const civ = makeCivilians({ scene, camera, mon: fakeMon, game: { get state() { return 'idle'; }, time: 0 }, U: 2.5, R: () => 6, hurt() {}, toast() {}, addXp() {}, PROPS, muted: () => muted, mixer: audioMix, tanks: () => [], rivals: () => [], viewH: () => renderer.domElement.height, cubePx: () => 0 });
 const debris = civ.debris;
+// The drawing context lost and given back (a phone short of memory can take it away; Safari's engine did on Empire City
+// and Capital Circuit in a test on Will's Mac, 2026-12-02). The town's chunks, the cars' parts and the parked cars let go of
+// their lists once they are on the graphics card (src/mesh.js, units/src/voxpart.js, src/civilians.js), so they can't just
+// be sent again: they are built again, as Monster Mayhem's main.js gpuBack does. Without this a restored page throws every
+// frame on a list that is gone and stays black.
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); });   // (asks the browser to give it back)
+canvas.addEventListener('webglcontextrestored', () => {
+  gpuReset();   // the town's meshes are asked for again (src/sim.js)
+  glLost();     // the cars' parts are built again when next drawn (units/src/voxpart.js)
+  civ.glLost(); // the parked cars' models and the far copies (src/civilians.js)
+  if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+});
 const cube = (x, y, z, vx, vy, vz, c, s) => debris.spawn(x, y, z, vx, vy, vz, c, s);
 // cars dent, their panels work loose and tear off, and they smoke as they are hurt (crumple.js)
 const crumple = makeCrumple({ scene }); crumple.setChip(cube);
