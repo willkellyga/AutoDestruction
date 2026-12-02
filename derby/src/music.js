@@ -48,9 +48,15 @@ export function makeMusic(getCtx, uses = Object.keys(TRACKS)) {
     buf[k] = null;
     raw[k].then((ab) => { if (!ab) return; try { const p = ctx.decodeAudioData(ab.slice(0), (b) => { buf[k] = b; sync(); }, () => {}); if (p && p.catch) p.catch(() => {}); } catch (e) { /* can't decode here: no music */ } });
   }
+  // Only the track playing is kept decoded (a decoded track is 12 to 22 MB: 48,000 samples a second, two channels, 4 bytes
+  // each, where its mp3 is half a megabyte). One that has faded out is let go, its mp3 kept, and decoded again when wanted.
+  function letGo(k, fade) {
+    setTimeout(() => { if (k && k !== now && k !== want && buf[k]) buf[k] = undefined; }, (fade + 0.3) * 1000);
+  }
   function stopNow(fade = 1.2) {
     if (!src) return;
-    const s = src, gg = g; src = null; g = null; now = null;
+    const s = src, gg = g, was = now; src = null; g = null; now = null;
+    letGo(was, fade);
     try { const t = ctx.currentTime; gg.gain.cancelScheduledValues(t); gg.gain.setValueAtTime(gg.gain.value, t); gg.gain.linearRampToValueAtTime(0, t + fade); s.stop(t + fade + 0.05); } catch (e) { /* already stopped */ }
   }
   function sync() {
@@ -74,7 +80,7 @@ export function makeMusic(getCtx, uses = Object.keys(TRACKS)) {
       if (ctx) return;
       ctx = getCtx(); if (!ctx) return;
       out = ctx.createGain(); out.gain.value = 1; out.connect(ctx.destination);   // (not through the effects' compressor: it would pump with every crash)
-      fetchMusic(); for (const k of uses) decode(k);
+      fetchMusic();   // (the bytes only: a track decodes when it is wanted, sync)
       sync();
     },
     // which track should be playing (a TRACKS name, or null for none); cheap to call every frame

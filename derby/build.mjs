@@ -14,7 +14,7 @@ import { brotliCompressSync, gzipSync, constants as Z } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 const here = new URL('.', import.meta.url).pathname, root = here + '../';
-const out = here + 'dist/';
+const out = here + 'dist/', out_ = out;
 mkdirSync(out, { recursive: true }); mkdirSync(root + 'dist', { recursive: true });
 // New York is a world of its own (src/world.js reads __NYC__ as it loads): the race is on it, the other maps are not, so
 // __NYC__ is a flag set as the page starts (src/flags.js) rather than fixed here. The meshing worker learns it from
@@ -31,6 +31,18 @@ const sfxFiles = { name: 'sfx-files', setup(b) {
     const raw = readFileSync(a.path), name = basename(a.path).replace(/\.(\w+)$/, '-' + createHash('sha256').update(raw).digest('hex').slice(0, 10) + '.$1');
     writeFileSync(sfxDir + name, raw);
     return { contents: 'export default { __sfx: ' + JSON.stringify('sfx/' + name) + ' };', loader: 'js' };
+  });
+  // the stage select's pictures (src/stages.json, a data: address each) go beside the page as files too, named after their
+  // content, so the page is smaller and they are fetched only when the stage select shows them
+  b.onLoad({ filter: /stages\.json$/ }, (a) => {
+    const pics = JSON.parse(readFileSync(a.path, 'utf8')), out = {};
+    mkdirSync(out_ + 'web/stages', { recursive: true });
+    for (const [id, url] of Object.entries(pics)) {
+      const m = /^data:image\/(\w+);base64,(.*)$/.exec(url); if (!m) { out[id] = url; continue; }
+      const raw = Buffer.from(m[2], 'base64'), name = id + '-' + createHash('sha256').update(raw).digest('hex').slice(0, 10) + '.' + m[1];
+      writeFileSync(out_ + 'web/stages/' + name, raw); out[id] = 'stages/' + name;
+    }
+    return { contents: JSON.stringify(out), loader: 'json' };
   });
 } };
 async function bundle(split) {

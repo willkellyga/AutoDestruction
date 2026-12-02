@@ -6,9 +6,10 @@
 // from a copy made of town-sized cubes. It becomes a real unit (parts, bones, clips, damage) the moment something
 // touches it. Boats, trains and cranes are few and move, so each is a unit from the start, with the same far copy.
 // Lengths are town voxels (a quarter metre); a model's cubes are half of one.
+import { T } from './i18n.js';
 import * as THREE from 'three';
 import { Unit } from '../units/src/unit.js';
-import { hash } from '../units/src/voxpart.js';
+import { hash, dropOnUpload, dropped, packStats } from '../units/src/voxpart.js';
 import { makeDebris } from '../units/src/debris.js';
 import { CAR, crush, fireSpots, char, charStep, blowStep } from '../civilian/src/cars.js';
 import { CITY_BUS, SCHOOL_BUS } from '../civilian/src/buses.js';
@@ -78,8 +79,8 @@ function coarse(u, inv = null) {
       if (cnt[m] < 65535) { cnt[m]++; sr[m] += (c >> 16) & 255; sg[m] += (c >> 8) & 255; sb[m] += c & 255; }
     }
   });
-  const fine = { cnt, sr, sg, sb, X, Y, Z, a0, b0, c0 };
-  return [shell(fine, 1, 2), shell(halved(fine), 2, 4)];
+  const fine = { cnt, sr, sg, sb, X, Y, Z, a0, b0, c0 }, half = halved(fine);
+  const out = [shell(fine, 1, 2), shell(half, 2, 4)]; freeGrid(fine); freeGrid(half); return out;
 }
 // The same for a big model that is already in the town (a damaged ship): only the copy in cubes of two voxels, counted
 // straight into the bigger cells, and a slice at a time. It is a generator: each `next()` does about COARSE_SLICE cells,
@@ -114,8 +115,11 @@ function* coarseHalf(u, inv) {
     }
   }
   yield;
-  return shell({ cnt, sr, sg, sb, X, Y, Z, a0, b0, c0 }, 2, 4);
+  const G = { cnt, sr, sg, sb, X, Y, Z, a0, b0, c0 }, out = shell(G, 2, 4); freeGrid(G); return out;
 }
+// a count-and-colour grid, done with: handed back at once (memory, Safari, 2026-11-30: a big ship's is 10 to 40 MB, made
+// again each time its far copy is, and Safari can leave it for minutes)
+function freeGrid(G) { for (const a of [G.cnt, G.sr, G.sg, G.sb]) { const b = a.buffer; if (typeof b.transfer === 'function' && !b.detached && !a.byteOffset && a.byteLength === b.byteLength) try { b.transfer(0); } catch (e) { /* left */ } } }
 // the same count-and-colour grid in cells twice the size
 function halved(G) {
   const a0 = Math.floor(G.a0 / 2) - 1, b0 = Math.floor(G.b0 / 2) - 1, c0 = Math.floor(G.c0 / 2) - 1;
@@ -128,37 +132,47 @@ function halved(G) {
   }
   return { cnt, sr, sg, sb, X, Y, Z, a0, b0, c0 };
 }
+const SHELL_UP = [[0, 0], [1, 0], [1, 1], [0, 1]], SHELL_DOWN = [[0, 0], [1, 1], [1, 0], [0, 1]];   // a face's corners, facing + and - its axis
 // the outside of a grid as cubes of side s; a cell counts as solid with at least `need` of the model's cubes in it
 function shell(G, s, need) {
   const { cnt, sr, sg, sb, X, Y, Z, a0, b0, c0 } = G, M = X * Y * Z;
   // only the outside shows: flood the air in from a corner, and whatever it cannot reach counts as solid
-  const air = new Uint8Array(M), stack = [0], D = [1, -1, X, -X, X * Y, -X * Y]; air[0] = 1;
-  while (stack.length) {
-    const m = stack.pop(), a = m % X, b = Math.floor(m / X) % Y, c = Math.floor(m / (X * Y));
+  // (Memory, CrazyGames app on iPhones 2026-11-29: the stack and the face corners below are made once, not grown or made
+  // per cell, since every ship and train runs through here while a round loads. Same faces, same order.)
+  const air = new Uint8Array(M), stack = new Int32Array(M), D = [1, -1, X, -X, X * Y, -X * Y]; air[0] = 1;
+  let sp = 0; stack[sp++] = 0;   // each cell goes on at most once (it is marked as it goes on)
+  while (sp) {
+    const m = stack[--sp], a = m % X, b = Math.floor(m / X) % Y, c = Math.floor(m / (X * Y));
     for (let d = 0; d < 6; d++) {
       if ((d === 0 && a === X - 1) || (d === 1 && a === 0) || (d === 2 && b === Y - 1) || (d === 3 && b === 0) || (d === 4 && c === Z - 1) || (d === 5 && c === 0)) continue;
       const k = m + D[d]; if (air[k] || cnt[k] >= need) continue;
-      air[k] = 1; stack.push(k);
+      air[k] = 1; stack[sp++] = k;
     }
   }
   const P = [], N = [], C = [], I = [], col = new THREE.Color(), q = [0, 0, 0], nrm = [0, 0, 0];
   for (let c = 1; c < Z - 1; c++) for (let b = 1; b < Y - 1; b++) for (let a = 1; a < X - 1; a++) {
     const m = (c * Y + b) * X + a, n = cnt[m]; if (n < need) continue;
     let tinted = false;
-    for (let ax = 0; ax < 3; ax++) for (const sg2 of [1, -1]) {
+    for (let ax = 0; ax < 3; ax++) for (let si = 0; si < 2; si++) {
+      const sg2 = si ? -1 : 1;
       if (!air[m + sg2 * D[ax * 2]]) continue;
       if (!tinted) { tinted = true; col.setRGB(sr[m] / n / 255, sg[m] / n / 255, sb[m] / n / 255, THREE.SRGBColorSpace).multiplyScalar(0.84 + 0.1 * hash(a, b, c, 5)); }
-      const uu = (ax + 1) % 3, vv = (ax + 2) % 3, cs = sg2 > 0 ? [[0, 0], [1, 0], [1, 1], [0, 1]] : [[0, 0], [1, 1], [1, 0], [0, 1]], base = P.length / 3;
+      const uu = (ax + 1) % 3, vv = (ax + 2) % 3, cs = sg2 > 0 ? SHELL_UP : SHELL_DOWN, base = P.length / 3;
       nrm[0] = nrm[1] = nrm[2] = 0; nrm[ax] = sg2;
-      for (const [cu, cv] of cs) {
+      for (let ci = 0; ci < 4; ci++) {
+        const cu = cs[ci][0], cv = cs[ci][1];
         q[0] = a + a0; q[1] = b + b0; q[2] = c + c0; q[ax] += sg2 > 0 ? 1 : 0; q[uu] += cu; q[vv] += cv;
         P.push(q[0] * s, q[1] * s, q[2] * s); N.push(nrm[0], nrm[1], nrm[2]); C.push(col.r, col.g, col.b);
       }
       if (sg2 > 0) I.push(base, base + 1, base + 2, base, base + 2, base + 3); else I.push(base, base + 1, base + 2, base, base + 3, base + 1);
     }
   }
+  for (const a of [air, stack]) { const b = a.buffer; if (typeof b.transfer === 'function' && !b.detached) try { b.transfer(0); } catch (e) { /* left */ } }   // (done with: handed back now)
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  // Memory (phones, 2026-11-30): the corners are whole numbers and the normals -1, 0 or 1, so they go as 16-bit and 8-bit
+  // numbers, and the colours as 16-bit fractions: 15 bytes a corner instead of 36, on the card too. Drawn the same.
+  g.setAttribute('position', new THREE.BufferAttribute(Int16Array.from(P), 3)); g.setAttribute('normal', new THREE.BufferAttribute(Int8Array.from(N), 3));
+  g.setAttribute('color', new THREE.BufferAttribute(Uint16Array.from(C, (v) => Math.round(Math.min(1, v) * 65535)), 3, true));
   g.setIndex(P.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(I, 1) : new THREE.Uint16BufferAttribute(I, 1));
   return g;
 }
@@ -231,7 +245,7 @@ export function makeCivilians(o) {
     const key = kind + JSON.stringify(opts); let V = variants.get(key);
     if (V) return V;
     const u = new Unit(SPEC[kind].def, mats, { ...opts, seed: 1 }); u.root.updateWorldMatrix(true, true);
-    V = { key, kind, opts, near: [merged(u, 0), merged(u, 1)], far: coarse(u), size: sizeOf(u), recs: [], farMesh: null };
+    V = { key, kind, opts, near: [merged(u, 0), merged(u, 1)].map(dropOnUpload), far: coarse(u).map(dropOnUpload), size: sizeOf(u), recs: [], farMesh: null, nms: [] };
     u.dispose(); variants.set(key, V); return V;
   }
   function build() {
@@ -243,7 +257,12 @@ export function makeCivilians(o) {
       if (spec.solo) {
         const u = stand(rec, { ...opts, seed: 3 + n, low: v.low });
         rec.size = sizeOf(u); u.half = Math.round(rec.size.fz1 - rec.size.fz0) - 2;
-        rec.farG = coarse(u); rec.far = new THREE.Mesh(rec.farG[farLvl], mats[0]); rec.far.name = 'far copies of vehicles'; rec.far.receiveShadow = true; rec.far.matrixAutoUpdate = false; rec.far.matrix.copy(rec.m); rec.far.matrixWorldNeedsUpdate = true; rec.far.visible = false; scene.add(rec.far);
+        rec.farG = coarse(u).map(dropOnUpload);   // (let go once on the card, as the parked cars' models are: glLost below)
+        // Memory (CrazyGames app on iPhones, 2026-11-29): the full model's vertex lists are let go as soon as its far copy is
+        // made, rather than 4 s after the round's first frames: every ship and train in the city held them through the city's
+        // build, the moment the page is closest to iOS's limit. A model wanted near is built again (unit.js reload).
+        if (!KEEP_SHIPS) { u.unload(); unloads++; for (const p of u.parts) p.pack(); }   // (its cubes packed small too: voxpart.js pack)
+        rec.far = new THREE.Mesh(rec.farG[farLvl], mats[0]); rec.far.name = 'far copies of vehicles'; rec.far.receiveShadow = true; rec.far.matrixAutoUpdate = false; rec.far.matrix.copy(rec.m); rec.far.matrixWorldNeedsUpdate = true; rec.far.visible = false; scene.add(rec.far);
         u.root.position.set(rec.x, rec.y, rec.z); u.root.rotation.y = rec.yaw; scene.add(u.root);
         if (spec.clip) u.play(spec.clip, 0);
         if (kind === 'carrier') carrier = rec;
@@ -268,7 +287,7 @@ export function makeCivilians(o) {
     for (const c of cells.values()) {
       const by = new Map(); for (const r of c.recs) { if (!by.has(r.V)) by.set(r.V, []); by.get(r.V).push(r); }
       for (const [V, list] of by) {
-        const ms = V.near.map((g, gi) => { if (!g) return null; const m = new THREE.InstancedMesh(g, mats[gi], list.length); m.name = 'parked, near'; m.castShadow = gi === 0; m.receiveShadow = gi === 0; m.visible = false; scene.add(m); c.meshes.push(m); return m; });
+        const ms = V.near.map((g, gi) => { if (!g) return null; const m = new THREE.InstancedMesh(g, mats[gi], list.length); m.name = 'parked, near'; m.castShadow = gi === 0; m.receiveShadow = gi === 0; m.visible = false; scene.add(m); c.meshes.push(m); V.nms.push([m, gi]); return m; });
         list.forEach((r, i) => { r.slot = i; r.nearMeshes = ms; for (const m of ms) if (m) m.setMatrixAt(i, r.m); });
         for (const m of ms) if (m) m.computeBoundingSphere();
       }
@@ -312,11 +331,15 @@ export function makeCivilians(o) {
     if ((u.dead && !u.finished) || (u.fire && u.fire.t < u.fire.life + 3) || u.charring || u.blowing || u.settleT > 0 || u.leakT > 0 || (!u.dead && rec.alarmT > 0)) return false;   // (a wreck's alarm clock stops with it)
     for (const p of u.parts) if (p.dirty || p.more || p.owed) return false;
     return true; };
+  // at rest: nothing owed to it and nothing about to change it (see still() above)
+  const calm = (u) => !u.busy && !(u.dead && !u.finished) && !(u.fire && u.fire.t < u.fire.life + 3) && !u.charring && !u.blowing && !(u.settleT > 0) && !(u.leakT > 0) && !u.parts.some((p) => p.owed);
+  const BARE_D = 120; let bares = 0, rebared = 0;   // rebuild lists let go (lod below): inside this distance of the camera they are laid out again
+  const PACK_WORK = 400000, REPACK_MS = 20000;   // cells packed a step at most; one opened again is packed again only after 20 s (less churn where it is busy)
   let farJob = null; const REFAR = new URLSearchParams(location.search).get('refar') !== '0';   // ?refar=0: as it was, for comparing
   function refar(rec) {   // called from lod() for one that is still and far enough: start its copy if nothing else is being made
     if (!REFAR || farJob || !(rec.stillT > (rec.spec.solo ? 3 : 1.5))) return;
     const u = rec.unit; u.root.updateWorldMatrix(true, true);
-    const at = u.root.matrixWorld.clone(), inv = at.clone().invert(); let cells = 0; for (const p of u.parts) cells += p.col.length;
+    const at = u.root.matrixWorld.clone(), inv = at.clone().invert(); let cells = 0; for (const p of u.parts) cells += p.nx * p.ny * p.nz;
     farJob = { rec, at, big: cells > COARSE_SLICE, gen: cells > COARSE_SLICE ? coarseHalf(u, inv) : null, inv };
   }
   function farStep() {
@@ -326,10 +349,44 @@ export function makeCivilians(o) {
     if (j.big) { const r = j.gen.next(); if (!r.done) return; G = r.value && [r.value, r.value]; } else G = coarse(u, j.inv);
     farJob = null;
     if (!G) { rec.noFar = true; return; }   // (nothing left of it)
-    rec.farG = G; rec.remade = true; rec.far = new THREE.Mesh(G[farLvl], mats[0]); rec.far.name = 'far copies of vehicles'; rec.far.receiveShadow = true; rec.far.matrixAutoUpdate = false; rec.far.matrix.copy(j.at); rec.far.matrixWorldNeedsUpdate = true; rec.far.visible = false; scene.add(rec.far);
+    rec.farG = G.map(dropOnUpload); rec.remade = true; rec.far = new THREE.Mesh(G[farLvl], mats[0]); rec.far.name = 'far copies of vehicles'; rec.far.receiveShadow = true; rec.far.matrixAutoUpdate = false; rec.far.matrix.copy(j.at); rec.far.matrixWorldNeedsUpdate = true; rec.far.visible = false; scene.add(rec.far);
     remakes++; lodT = 0;
   }
   let remakes = 0;
+  // ---- after a lost drawing context (main.js gpuBack) ----
+  // Memory (phones, 2026-11-30): the far copies of ships and wrecks, and the parked cars' shared models, let go of their
+  // lists once on the card (dropOnUpload), about 45 MB on a phone in a New York round. After the card was reset they
+  // cannot be sent again, so they are made again: the cars' at once (a car is small), the far copies one at a time a frame
+  // (refillStep, a big ship a slice a frame as refar's are), drawing nothing until then.
+  const NOGEO = new THREE.BufferGeometry(); const refill = []; let refillJob = null;
+  function glLost() {
+    for (const V of variants.values()) {
+      if (!V.near.some(dropped) && !V.far.some(dropped)) continue;
+      const u = new Unit(SPEC[V.kind].def, mats, { ...V.opts, seed: 1 }); u.root.updateWorldMatrix(true, true);
+      const near = [merged(u, 0), merged(u, 1)].map(dropOnUpload), far = coarse(u).map(dropOnUpload); u.dispose();
+      V.near = near; V.far = far;   // (the old ones are not disposed: their buffers went with the old context, and deleting them on the new one only warns)
+      if (V.farMesh) V.farMesh.geometry = V.far[farLvl];
+      for (const [m, gi] of V.nms) m.geometry = V.near[gi];
+    }
+    refillJob = null;
+    for (const rec of recs) if (rec.farG && rec.farG.some(dropped)) {
+      rec.farG = [NOGEO, NOGEO]; if (rec.far) rec.far.geometry = NOGEO; if (!refill.includes(rec)) refill.push(rec);
+    }
+  }
+  function refillStep() {
+    if (!refillJob) {
+      const rec = refill.pop(), u = rec.unit;
+      if (!rec.far || !rec.farG || rec.farG[0] !== NOGEO || !u || u.gone || rec.gone) return;   // put away (unfar) or gone meanwhile
+      u.root.updateWorldMatrix(true, true); const inv = u.root.matrixWorld.clone().invert(); let cells = 0; for (const p of u.parts) cells += p.nx * p.ny * p.nz;
+      refillJob = { rec, inv, gen: cells > COARSE_SLICE ? coarseHalf(u, inv) : null };
+    }
+    const j = refillJob, rec = j.rec; let G;
+    if (j.gen) { const r = j.gen.next(); if (!r.done) return; G = r.value && [r.value, r.value]; } else G = coarse(rec.unit, j.inv);
+    refillJob = null;
+    if (!G || !rec.far || rec.farG[0] !== NOGEO) return;
+    if (j.gen) rec.remade = true;   // (in the bigger cubes only, as a remade copy is: drawn in full as far out as one)
+    rec.farG = G.map(dropOnUpload); rec.far.geometry = rec.farG[farLvl]; lodT = 0;
+  }
 
   // ---- look-up ----
   function near(x, z, r, fn) {
@@ -358,7 +415,7 @@ export function makeCivilians(o) {
     if (who) { who.gain(n); return; }
     const mine = !hooks.by;
     hooks.destroyed(n, rec.x, 2, rec.z, !!later);
-    if (mine && !later && rec.left <= 0 && rec.spec.bonus && !rec.told) { rec.told = true; addXp(rec.spec.bonus); toast(`${rec.name} ${rec.spec.done}`, `+${rec.spec.bonus} XP`); }
+    if (mine && !later && rec.left <= 0 && rec.spec.bonus && !rec.told) { rec.told = true; addXp(rec.spec.bonus); toast(rec.spec.done === 'toppled' ? T('{name} toppled', { name: T(rec.name) }) : T('{name} sunk', { name: T(rec.name) }), `+${rec.spec.bonus} XP`); }
   }
 
   // ---- what happens to them (the same steps as the Street Vehicle Viewer, civilian/src/main.js) ----
@@ -622,6 +679,7 @@ export function makeCivilians(o) {
     // footprint. A big ship is 200,000 to 440,000 triangles, and on a phone's screen two of them in view were half of
     // everything drawn, with cubes under a pixel. One that has been hit is left alone: its copy is in bigger cubes. Only
     // boats: a far copy stands still (see `away` in update), and a crane at work would be seen to stop.
+    let packWork = PACK_WORK;   // cells packed this step at most (voxpart.js pack): the carrier's 4 million over about two seconds
     const P = o.cubePx ? o.cubePx() : 0, vh = P ? (o.viewH ? o.viewH() : window.innerHeight) / (2 * Math.tan(camera.fov * Math.PI / 360)) : 0;
     for (const rec of live) {
       // how near a model is drawn in full: a ship's remade copy is in the bigger cubes only, so on the better steps it waits for the distance at which an untouched ship's is too
@@ -636,13 +694,36 @@ export function makeCivilians(o) {
         }
         // Memory: an untouched model shown by its far copy for a while lets go of its vertex lists (unit.js unload), and
         // builds them again when it is wanted near, its far copy staying until that is done. ?keepships=1 keeps them.
+        // A damaged one does too once its far copy has been made again as it now stands (refar, `remade`): a ship hit
+        // early kept its rebuild lists for the rest of the round, 40 to 70 MB late in a busy New York one (iPad, 2026-11-30).
         if (want && u.unloaded) u.reload();
         if (want && u.loading) { if (u.busy) want = false; else u.loading = false; }
-        if (!want && !u.root.visible && !u.unloaded && !u.loading && !KEEP_SHIPS && pristine(rec)) { const now = performance.now(); if (!rec.farFor) rec.farFor = now; else if (now - rec.farFor > 4000) { u.unload(); rec.farFor = 0; unloads++; } } else rec.farFor = 0;
+        // asked for again and then left before it was shown (it went out of reach, or `want` came and went at the edge of
+        // it): once built it is an ordinary hidden model, and may let go again below. It stayed `loading`, and kept its
+        // lists for the rest of the round (four ships and two jetties 1,000 m behind the monster in a New York round).
+        else if (u.loading && !u.busy) u.loading = false;
+        if (!want && !u.root.visible && !u.unloaded && !u.loading && !KEEP_SHIPS && (pristine(rec) || (rec.remade && !u.gone && !u.busy))) { const now = performance.now(); if (!rec.farFor) rec.farFor = now; else if (now - rec.farFor > 4000) { u.unload(); rec.farFor = 0; unloads++; } } else rec.farFor = 0;
         rec.unit.root.visible = want; rec.far.visible = !want;
         if (!want) { const g = rec.farG[mid ? 0 : farLvl || d > FAR_SOLO ? 1 : 0]; if (rec.far.geometry !== g) rec.far.geometry = g; }
       }
       else if (d > nd + 40 && rec.stillT > 0) refar(rec);
+      // Memory: a big part rebuilt in slabs keeps its rebuild lists (voxpart.js buildSlabs), 5 to 25 MB a ship. One drawn
+      // in full that has been at rest a few seconds with the camera well away lets them go (bare) and keeps only the card's
+      // copy; with the camera coming near it lays them out again (over a few frames), so a bite shows at once. Damaged
+      // ships within 600 m kept 40 to 60 MB of them when a New York round wrecked the harbour (2026-11-30). ?keepships=1 keeps them.
+      // (bare() may have it drawn once out of view, to get its last changes onto the card: that ends with the wait)
+      const u = rec.unit;
+      if (!rec.spec.solo || !u || u.gone || u.unloaded || KEEP_SHIPS) {
+        // an unloaded one keeps its cubes packed (voxpart.js pack): read since (its far copy made again, a jet off the carrier's deck), packed again
+        const now = performance.now();
+        if (u && u.unloaded && !KEEP_SHIPS && packWork > 0 && !(refillJob && refillJob.rec === rec)) for (const p of u.parts) if (p._col && packWork > 0 && !(now - p.openT < REPACK_MS)) { p.pack(packWork); packWork -= p.pk ? p.pk.work : p._col ? 0 : p.nx * p.ny * p.nz; }
+        rec.calmAt = 0; continue;
+      }
+      if (d < BARE_D || !u.root.visible) { rec.calmAt = 0; for (const p of u.parts) { p.cull(true); if (d < BARE_D && u.root.visible && p.bared && !p.rg && !p.dirty) { p.dirty = true; rebared++; } } continue; }
+      if (!calm(u)) { rec.calmAt = 0; for (const p of u.parts) p.cull(true); continue; }
+      if (!rec.calmAt) rec.calmAt = clock;
+      else if (d > BARE_D + 40 && clock - rec.calmAt > 3) { for (const p of u.parts) if (p.bare()) bares++; }
+      else for (const p of u.parts) p.cull(true);
     }
   }
   // Where this step's time went, for the pause lines of the playtest reports (only measured where those are on): by part,
@@ -685,7 +766,7 @@ export function makeCivilians(o) {
     }
     lapC('fuses');
     if (fx.fires.length && Math.random() < dt * 14) sfx.play('crackle', fx.fires[Math.floor(Math.random() * fx.fires.length)].obj.getWorldPosition(_c), 0.8);
-    if (farJob) farStep();
+    if (farJob) farStep(); else if (refillJob || refill.length) refillStep();
     lapC('far');
     debris.update(dt); fx.update(dt); lapC('fx');
   }
@@ -710,7 +791,7 @@ export function makeCivilians(o) {
     scene.add(u.root); u.play('Launch', 0);
     const s = { u, n, cv, t: 0, phase: 'deck', v: 0, yaw: 0, pitch: 0, bank: 0, wp: 0, wps: null, gun: 0, salvo: 0, roll: 0, vy: 0, hp: JET_HP, x: 0, y: 0, z: 0, dead: true, jet: true };
     sorties.push(s); air.push(s); stepSortie(s, 0); sfx.play('jet', u.root.position, 0.7);
-    if (!toldJets) { toldJets = true; toast('Jets incoming', 'Burn them down, or sink the carrier'); }
+    if (!toldJets) { toldJets = true; toast(T('Jets incoming'), T('Burn them down, or sink the carrier')); }
     return true;
   }
   // The army's own jets, on every map (playtest, 2026-11-24, Will: "Let's use the jets since we added them"). They come in
@@ -725,7 +806,7 @@ export function makeCivilians(o) {
       wps: [[mon.x + Math.sin(b) * 420, 150, mon.z + Math.cos(b) * 420], [mon.x, mon.y + 20, mon.z, 'gun']] };
     u.root.rotation.set(0, yaw, 0, 'YXZ');
     sorties.push(s); air.push(s); sfx.play('jet', pos, 0.7);
-    if (!toldJets) { toldJets = true; toast('Jets incoming', 'Burn them down with your breath'); }
+    if (!toldJets) { toldJets = true; toast(T('Jets incoming'), T('Burn them down with your breath')); }
   }
   function endSortie(s, lost) {
     sorties.splice(sorties.indexOf(s), 1); air.splice(air.indexOf(s), 1); s.dead = true; s.u.dispose();
@@ -739,7 +820,7 @@ export function makeCivilians(o) {
     s.hp -= d; s.u.hit(s.u.root.position, 1.2 + d, cube, 14);
     if (s.hp > 0) return;
     s.phase = 'down'; s.dead = true; s.vy = 6; s.u.play('Crash', 0.05); fx.explode(s.u.root.position, 2.6); sfx.play('boom', s.u.root.position, 0.7); sfx.play('fall', s.u.root.position, 1);
-    if (game.state === 'play') { addXp(160); toast('Jet shot down', '+160 XP'); }
+    if (game.state === 'play') { addXp(160); toast(T('Jet shot down'), '+160 XP'); }
   }
   // the height of the roofs in 32-voxel squares (as the town was built), so a jet keeps above the towers on its way round
   const RC = 32, RW = Math.ceil(WX / RC), RH = Math.ceil(WZ / RC), roofs = new Uint16Array(RW * RH);
@@ -864,7 +945,8 @@ export function makeCivilians(o) {
 
   build();
   const api = { recs, live, variants, cells, air, sorties, rockets, fx, sfx, debris, update, damageJet, launch, kill, hit, tread, wake, near, packed, packFar, block, inWay, at, blocks, BLOCK,
-    get remakes() { return remakes; }, get unloads() { return unloads; }, get farJob() { return farJob; }, get laps() { return laps; },
+    get remakes() { return remakes; }, get unloads() { return unloads; }, get bares() { return bares; }, get rebared() { return rebared; }, get farJob() { return farJob; }, get laps() { return laps; },
+    get unpacks() { return packStats().unpacks; }, get spared() { return packStats().spared; }, glLost, get refills() { return refill.length + (refillJob ? 1 : 0); },
     detail(k) {
       nearD = NEAR * k; nearSoloD = NEAR_SOLO * k; lodT = 0;
       const l = k < 1 ? 1 : 0; if (l === farLvl) return;

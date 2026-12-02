@@ -239,7 +239,7 @@ export function makeMixer({ camera }) {
     if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
     try {
       ctx = new (window.AudioContext || window.webkitAudioContext)();
-      master = ctx.createGain(); master.gain.value = 0.6;
+      master = ctx.createGain(); master.gain.value = hush ? 0 : 0.6;
       const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -16; comp.knee.value = 8; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.2;
       master.connect(comp); comp.connect(ctx.destination);
       analyser = ctx.createAnalyser(); analyser.fftSize = 1024; comp.connect(analyser);   // the console's output meter
@@ -250,6 +250,9 @@ export function makeMixer({ camera }) {
       if (bank) decode();
     } catch (e) { ctx = null; }
   }
+  // muted from outside (CrazyGames' muteAudio, src/cg.js): the whole mix goes silent, the player's volumes stay as they are
+  let hush = false;
+  function mute(on) { on = !!on; if (on === hush) return; hush = on; if (master && ctx) master.gain.setTargetAtTime(on ? 0 : 0.6, ctx.currentTime, 0.03); }
   let normOf = {};
   // A sound is its bytes (the one-file pages carry them inside the page) or the address of its file (the shared engine,
   // `python3 build.py web`, where the browser keeps each sound as a file of its own and fetches it once).
@@ -507,6 +510,6 @@ export function makeMixer({ camera }) {
     reap();
     return { rms, peak, clock, voices: voices.map((v) => ({ cue: v.cue, grp: v.grp, g: v.g, left: v.end - clock })), loops: Object.fromEntries(Object.entries(loopState).map(([k, L]) => [k, { want: L.want || 0, gain: L.gain || 0, on: !!L.node }])), recent };
   }
-  const api = { on: true, init, load, play, tick, module, volume, meter, trim, setTrim: (k, v) => { if (v === 1) delete trim[k]; else trim[k] = v; }, LABEL_GROUPS: GROUPS, get vol() { return { ...vol }; }, feed, level, loopSize, LAYERS, LOOPS, loadMusic, music, sting, musicOn, musicRetry, CUES, GROUPS, stats: () => st, get clock() { return clock; }, get voices() { return voices.length; }, get track() { return cur ? cur.slot : null; }, get clips() { return Object.values(buffers).reduce((n, b) => n + b.length, 0); }, get ctx() { return ctx; } };
+  const api = { on: true, init, mute, load, play, tick, module, volume, meter, trim, setTrim: (k, v) => { if (v === 1) delete trim[k]; else trim[k] = v; }, LABEL_GROUPS: GROUPS, get vol() { return { ...vol }; }, feed, level, loopSize, LAYERS, LOOPS, loadMusic, music, sting, musicOn, musicRetry, CUES, GROUPS, stats: () => st, get clock() { return clock; }, get voices() { return voices.length; }, get track() { return cur ? cur.slot : null; }, get clips() { return Object.values(buffers).reduce((n, b) => n + b.length, 0); }, get ctx() { return ctx; } };
   return api;
 }
