@@ -1,5 +1,5 @@
 // How long each map takes to load, and how much memory it holds once the round is up, on a phone-like page.
-//   npm run build && npm start   (another terminal)   then   node derby/tools/loadprobe.mjs [map ...] [--url http://localhost:8080/] [--cpu 4] [--json]
+//   npm run build && npm start   (another terminal)   then   node derby/tools/loadprobe.mjs [map ...] [--url http://localhost:8080/] [--cpu 4] [--json] [--gpu] [--headed]
 // For each map it opens a fresh page (nothing cached) as a touch phone (844 by 390), with the CPU slowed --cpu times
 // (default 4, a fair stand-in for a mid phone), and reports:
 //   page    ms from the address to the game's code starting (download and parse)
@@ -14,7 +14,7 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); if (i < 0) return d; const v = args[i + 1]; args.splice(i, 2); return v; };
-const URL0 = opt('--url', 'http://localhost:8080/'), CPU = +opt('--cpu', '4'), JSON_OUT = args.includes('--json');
+const URL0 = opt('--url', 'http://localhost:8080/'), CPU = +opt('--cpu', '4'), JSON_OUT = args.includes('--json'), GPU = args.includes('--gpu'), HEADED = args.includes('--headed');
 const maps = args.filter((a) => !a.startsWith('--'));
 const MAPS = maps.length ? maps : ['arena', 'steel', 'base', 'fair', 'empire', 'capital', 'tokyo'];
 
@@ -58,7 +58,9 @@ const HOOKS = () => {
   }
 };
 
-const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--js-flags=--expose-gc'] });
+// --gpu: the machine's own graphics card (a Mac's Apple GPU) instead of the software renderer; --headed: in a window
+const browser = await chromium.launch({ headless: !HEADED, args: GPU || HEADED ? ['--ignore-gpu-blocklist', '--enable-gpu'] : ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'] });
+if (!JSON_OUT && (GPU || HEADED)) { const p = await browser.newPage(); console.log('renderer:', await p.evaluate(() => { const g = document.createElement('canvas').getContext('webgl2'); const e = g && g.getExtension('WEBGL_debug_renderer_info'); return e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'none'; })); await p.close(); }
 const rows = [];
 for (const id of MAPS) {
   const ctx = await browser.newContext({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1,
