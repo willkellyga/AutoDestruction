@@ -60,7 +60,7 @@ export const PARTS = {
   },
   secondary: {
     none: { name: 'Nothing', desc: 'Saves Power for something else.', cost: 0, power: 0, mass: 0 },
-    rockets: { name: 'Rocket pod', desc: 'Two rockets a volley. Knocks holes in walls.', cost: 0, power: 4, mass: 0.06, fx: 'rocket', reload: 1.4, salvo: 2, gap: 0.14, dmg: 14, splash: 12, reach: 16, wall: 5.2, carve: 2.6, range: 320, look: 'pod' },
+    rockets: { name: 'Rocket pod', desc: 'Two rockets a volley. Knocks holes in walls.', cost: 0, power: 4, mass: 0.06, fx: 'rocket', reload: 1.4, salvo: 2, gap: 0.14, dmg: 16, splash: 13, reach: 16, wall: 5.2, carve: 2.6, range: 320, look: 'pod' },
     cannon: { name: 'Cannon', desc: 'One big shell. Huge damage, slow reload.', cost: 600, power: 5, mass: 0.1, fx: 'cannon', reload: 1.5, salvo: 1, dmg: 52, splash: 16, reach: 14, wall: 6.5, carve: 3.0, range: 340, look: 'cannon' },
     mines: { name: 'Mine layer', desc: 'Drops mines behind you for whoever is chasing.', cost: 400, power: 3, mass: 0.05, mine: true, reload: 1.4, dmg: 45, splash: 45, reach: 16, wall: 5, carve: 3, look: 'mines' },
     seekers: { name: 'Seeker missiles', desc: 'Two missiles that steer themselves onto the car in your sights.', cost: 800, power: 5, mass: 0.08, fx: 'missile', seek: true, reload: 1.8, salvo: 2, gap: 0.22, dmg: 20, splash: 14, reach: 13, wall: 3.5, carve: 2.2, look: 'seekers' },
