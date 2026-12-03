@@ -505,7 +505,7 @@ function bump(a, b) {
   const hitSp = -vrel; if (hitSp < 10) { road.meet(a, b, hitSp, (ax + bx) / 2, (az + bz) / 2); return; }   // a knock
   // the one driving into the other is the rammer; its plow takes less
   const ta = a.vx * _n.x + a.vz * _n.z, tb = -(b.vx * _n.x + b.vz * _n.z), ram = ta >= tb ? a : b, hit = ram === a ? b : a;
-  const cp = new THREE.Vector3((ax + bx) / 2, 2.6, (az + bz) / 2), dmg = hitSp * CRASH.carHurt * ram.spec.ram;
+  const cp = new THREE.Vector3((ax + bx) / 2, 2.6, (az + bz) / 2), dmg = Math.min(CRASH.maxHit, hitSp * CRASH.carHurt * ram.spec.ram);
   const was = by; by = ram;
   try { damage(hit, dmg * (ram.rival && hit === player ? AI.ram : 1), ram); damage(ram, dmg * CRASH.ramShare * (ram.spec.guard ?? 1), hit); } finally { by = was; }
   hit.unit.hit(cp, clamp(0.8 + hitSp * 0.03, 0.8, 3.2), chip, 6);

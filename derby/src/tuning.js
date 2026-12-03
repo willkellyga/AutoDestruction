@@ -12,6 +12,7 @@ export const CRASH = {
   wallHurt: 0.05,   // ... losing this much health (times 4) for every voxel a second over `bump`
   carHurt: 0.32,    // health a car takes for every voxel a second it is hit at by another car
   ramShare: 0.35,   // the share of that the car doing the ramming takes itself
+  maxHit: 65,       // the most one crash can take off the car hit (balance rule 3: no one-hit wrecks; a starter car has 140)
   kick: 1.0,        // how hard cars bounce off each other
 };
 
