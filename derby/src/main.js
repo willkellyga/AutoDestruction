@@ -1614,7 +1614,9 @@ $('pause-learn').addEventListener('click', () => learn.show());
   // (the map and the difficulty are picked on the stage select before the map loads: showStages. The card says which.)
 }
 let lobby = null;
-$('over-go').addEventListener('click', () => { if (net && net.quick) playAgain(); else if (net) { net.bye(); leavePage(); location.href = net.lobby(); } else chooseMap(MAP.id); });
+// (alone, Again loads the map afresh and lands on its card, as the round menu's Restart does: without the note it came
+// up on the home screen, since a map on the card no longer keeps ?map= in the address. Found 2026-12-03, regress.cjs)
+$('over-go').addEventListener('click', () => { if (net && net.quick) playAgain(); else if (net) { net.bye(); leavePage(); location.href = net.lobby(); } else { try { sessionStorage.setItem(BRIEF, 'solo'); } catch (e) { /* home */ } chooseMap(MAP.id); } });
 $('over-more').addEventListener('click', overGo);
 $('over-maps').addEventListener('click', () => { if (net) toHome(); else { game.ended = true; showHome(); } });
 $('pause-b').addEventListener('click', pauseOn);

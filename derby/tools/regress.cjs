@@ -7,7 +7,8 @@
 // buttons that are missing or do nothing.
 //   node derby/build.mjs && node derby/tools/regress.cjs
 //   node derby/tools/regress.cjs --maps arena,tokyo --profiles phone [--max 480] [--first] [--garage | --garage-only]
-//   node derby/tools/regress.cjs --edge   (idle players, hard and easy, Keep going, Main menu mid-round)
+//   node derby/tools/regress.cjs --edge [--only keepGoing,again]   (idle players, hard and easy, Keep going, Main menu
+//   mid-round, Play again)
 //   (--first: a first visit too; --garage: every tab and card in the garage pressed, bought or fitted, and the test drive)
 // Needs Playwright (preinstalled in Claude's cloud machines). About 1-3 real minutes a round; run at most 2 at once.
 const { chromium, devices } = require('playwright');
@@ -36,7 +37,7 @@ const LOOK = () => {
 async function round(browser, map, prof, first, o = {}) {
   const ctx = await browser.newContext(PROFILE[prof]);
   const probs = [], note = (k, m) => { if (probs.length < 40) probs.push(`${k}: ${String(m).slice(0, 220)}`); };
-  if (!first) await ctx.addInitScript((s) => { try { if (!localStorage.getItem('auto-destruction-save-1')) localStorage.setItem('auto-destruction-save-1', JSON.stringify(s)); } catch (e) { /* none */ } }, SAVE);
+  if (!first) await ctx.addInitScript((s) => { try { if (!localStorage.getItem('auto-destruction-save-1')) localStorage.setItem('auto-destruction-save-1', JSON.stringify(s)); } catch (e) { /* none */ } }, { ...SAVE, load: { ...SAVE.load, ...(o.load || {}) } });
   const pg = await ctx.newPage();
   pg.on('pageerror', (e) => note('page error', e.message + ' @ ' + ((e.stack || '').split('\n')[1] || '').trim()));
   pg.on('console', (m) => { if (m.type() === 'error' && !/WebGL|GPU stall|swiftshader|favicon|ERR_FILE_NOT_FOUND.*(report|crumb)/i.test(m.text())) note('console', m.text()); });
@@ -140,6 +141,17 @@ async function round(browser, map, prof, first, o = {}) {
     if (!card.go || !card.maps) note('results', `missing buttons: play again ${card.go}, menu ${card.maps}`);
     if (/NaN|undefined/.test(JSON.stringify(card))) note('results', 'NaN or undefined on the card: ' + JSON.stringify(card).slice(0, 300));
     step('results: ' + card.title);
+    // Play again: the page loads again on the same map, straight to the mode's card
+    if (o.again) {
+      await Promise.all([pg.waitForNavigation({ timeout: 60000 }).catch(() => null), pg.evaluate(() => document.getElementById('over-go').click())]);
+      await pg.waitForFunction(() => window.__derby && window.__derby.game, null, { timeout: 300000 }).catch(() => {});
+      const a = await pg.evaluate(() => ({ map: window.__derby && window.__derby.MAP.id, menu: !document.getElementById('menu').hidden, go: document.getElementById('go').innerText }));
+      step('play again: ' + JSON.stringify(a));
+      if (a.map !== map || !a.menu) note('play again', 'Play again did not land on the same map\'s card: ' + JSON.stringify(a));
+      out.probs = probs; out.realS = (Date.now() - t0) / 1000; out.gameS = endT;
+      await ctx.close();
+      return out;
+    }
     // back to the home screen, then the garage and out again
     const home = await pg.evaluate((PARTS) => {
       document.getElementById('over-maps').click();
@@ -263,8 +275,12 @@ let PARTS;
     for (const map of ['empire', 'arena', 'base']) jobs.push([map, 'desktop', false, { idle: true }]);
     for (const map of ['tokyo', 'steel', 'fair']) jobs.push([map, 'desktop', false, { level: 'hard' }]);
     for (const map of ['capital', 'arena']) jobs.push([map, 'phone', false, { level: 'easy' }]);
-    jobs.push(['base', 'desktop', false, { keepGoing: true }]);
+    // (Keep going needs a win: the big truck lasts)
+    jobs.push(['base', 'desktop', false, { keepGoing: true, load: { body: 'kingpin', primary: 'minigun', roof: 'mortar', door: 'rockets', secondary: 'seekers', front: 'saws', armour: 'heavy', engine: 'blower', gadget: 'shield' } }]);
     for (const map of ['empire', 'fair', 'steel']) jobs.push([map, 'phone', false, { quit: true }]);
+    for (const map of ['arena', 'tokyo']) jobs.push([map, 'desktop', false, { again: true }]);
+    const only = arg('only', '');   // --only keepGoing,again: just those edges
+    if (only) { const keep = only.split(','); for (let i = jobs.length - 1; i >= 0; i--) if (!keep.some((k) => k in jobs[i][3])) jobs.splice(i, 1); }
   }
   for (const [map, prof, first, o] of jobs) {
     const browser = await chromium.launch({ args: ARGS });
