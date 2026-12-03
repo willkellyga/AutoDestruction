@@ -180,7 +180,11 @@ function initAudio() {
   // the player's engine and tyres, and the two nearest rivals' engines, on loops
   engine = { note: makeEngineSound({ sfx }), spin: sfx.loop('mini_spin'), saw: sfx.loop('saw_loop'), hum: sfx.loop('arc_hum'), flame: sfx.loop('flame_loop'), jet: sfx.loop('mini_spin') };
 }
+// names the game's code asks for that the mixer (src/sfx.js CUES) knows by another name: these were silent before
+// (found 2026-12-03 in the launch regression pass). 'rumble' and 'breath' have no cue that fits, so they stay quiet.
+const SOUND_AS = { crash: 'c.crunch', thud: 'c.thud', alarm: 'c.alarm', jet: 'c.jet', zap: 'laser' };
 function sound(name, vol = 1, x, y, z) {
+  name = SOUND_AS[name] || name;
   audioMix.on = !muted;
   const grp = x !== undefined && player && Math.hypot(x - player.x, z - player.z) > 140 ? 'city' : 'me';
   if (grp === 'city' && (name === 'crumble' || name === 'glass' || name === 'creak')) return;

@@ -28,7 +28,7 @@ async function round(browser, map, name) {
   await pg.waitForFunction(() => window.__derby && window.__derby.startGame && window.__derby.player, null, { timeout: 240000 });
   await pg.evaluate((L) => {
     window.__hold = true; const D = window.__derby;
-    D.save.played = true; Object.assign(D.save.load, L);
+    D.save.played = true; Object.assign(D.save.load, L); D.spawnPlayer({ ...D.MAP.spawn });   // (the car on the page was built from the old load: build the chosen one, as leaving the garage does)
     D.startGame(); window.__dlog = []; window.__big = [];
     // a hit over 65 (balance rule 3): keep where it came from
     const push = window.__dlog.push.bind(window.__dlog);
