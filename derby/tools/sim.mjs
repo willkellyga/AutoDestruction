@@ -44,41 +44,48 @@ const device = (simctl('list devices booted').match(/^\s+(.+?) \([0-9A-F-]{36}\)
 // a map's memory: biggest readings, and the readings while playing
 const mem = new Map();   // map name -> { page: [], gpu: [], pagePeak, gpuPeak }
 let before = new Set();
-function sample(name) {
+// what was opened and when: until the new page's first report, samples are its loading (not the map reported last)
+let opened = '', openedAt = 0;
+const loadPeak = new Map();   // map id -> { page, gpu }: the most while it loaded, before its first report
+function sample() {
+  const loading = !T.last || T.lastAt < openedAt, name = loading ? (opened ? opened + ' loading' : 'loading') : T.last.map;
   const own = simProcs().filter((p) => !before.has(p.pid)), now = { page: 0, gpu: 0 }, texts = { page: [], gpu: [] };
   for (const p of own) { const f = foot(p.pid); now[p.kind] += f.mb; if (DETAIL) texts[p.kind].push(`pid ${p.pid}\n` + f.text); }
   let m = mem.get(name); if (!m) mem.set(name, (m = { page: [], gpu: [], pagePeak: 0, gpuPeak: 0 }));
   if (T.last && T.last.map === name && T.last.state === 'play') { m.page.push(now.page); m.gpu.push(now.gpu); }
+  if (loading && opened) { const L = loadPeak.get(opened) || { page: 0, gpu: 0 }; L.page = Math.max(L.page, now.page); L.gpu = Math.max(L.gpu, now.gpu); loadPeak.set(opened, L); }
   for (const k of ['page', 'gpu']) if (now[k] > m[k + 'Peak']) { m[k + 'Peak'] = now[k]; if (DETAIL) fs.writeFileSync(path.join(OUT, `sim-${LABEL}-${name.replace(/\W+/g, '-').toLowerCase()}-${k}.txt`), texts[k].join('\n\n')); }
-  say(`${T.line()} | page ${now.page.toFixed(0)} MB, graphics ${now.gpu.toFixed(0)} MB (${own.length} new WebKit processes)`);
+  say(`${loading ? name : T.line()} | page ${now.page.toFixed(0)} MB, graphics ${now.gpu.toFixed(0)} MB (${own.length} new WebKit processes)`);
 }
 const freshSafari = async () => { simctl('terminate booted com.apple.mobilesafari'); await sleep(2500); before = new Set(simProcs().map((p) => p.pid)); };
+const opening = (id) => { opened = id; openedAt = Date.now(); };
 const link = (id, n) => `http://localhost:${port}/?map=${id}&soak=${n}&soakmax=${PLAY}&report=1&perf=1`;
 console.log(`=== ${LABEL}: ${FRESH ? 'each map on its own' : 'one page, map to map'} (${MAPS.join(', ')}), ${PLAY} s of play a map, in the Simulator's Safari (${device})`);
 
 // play until the map has been played PLAY s (or its round ends), at most PLAY + 180 s
 async function playOut(isDone, limit) {
   const t0 = Date.now();
-  while (Date.now() - t0 < limit * 1000) { await sleep(SAMPLE * 1000); sample(T.last ? T.last.map : 'loading'); if (isDone()) return; }
+  while (Date.now() - t0 < limit * 1000) { await sleep(SAMPLE * 1000); sample(); if (isDone()) return; }
   say('time limit reached');
 }
 const played = (m) => m && m.playAt && (Date.now() - m.playAt > PLAY * 1000 || (T.last && T.last.state === 'over'));
 if (FRESH) {
   for (const id of MAPS) {
     await freshSafari(); const had = T.maps.size;
-    simctl(`openurl booted "${link(id, 1)}"`); say('opened ' + id);
+    opening(id); simctl(`openurl booted "${link(id, 1)}"`); say('opened ' + id);
     await playOut(() => T.maps.size > had && played([...T.maps.values()].pop()), PLAY + 180);
   }
 } else {
   await freshSafari();
-  simctl(`openurl booted "${link(MAPS[0], MAPS.length)}"`); say(`opened ${MAPS[0]}, then soak's order`);
+  opening(MAPS[0]); simctl(`openurl booted "${link(MAPS[0], MAPS.length)}"`); say(`opened ${MAPS[0]}, then soak's order`);
   await playOut(() => T.maps.size >= MAPS.length && played([...T.maps.values()].pop()), MAPS.length * (PLAY + 120) + 120);
 }
 simctl('terminate booted com.apple.mobilesafari'); T.end();
 
 const med = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return Math.round(s[Math.floor(s.length / 2)]); };
 const lines = [`${LABEL}: ${device}, ${FRESH ? 'each map on its own' : 'one page, map to map'}, ${PLAY} s of play a map | ${new Date().toISOString()}`,
-  ...T.table({ head: 'page MB in play / biggest | graphics MB in play / biggest', cell: (name) => { const m = mem.get(name); return m ? `${med(m.page) ?? '-'} / ${Math.round(m.pagePeak)} | ${med(m.gpu) ?? '-'} / ${Math.round(m.gpuPeak)}` : '-'; } })];
+  ...T.table({ head: 'page MB in play / biggest | graphics MB in play / biggest | page / graphics MB while loading, biggest', cell: (name, tm) => { const m = mem.get(name), L = FRESH ? loadPeak.get(MAPS[tm.n - 1]) : (tm.n === 1 ? loadPeak.get(MAPS[0]) : null);
+    return (m ? `${med(m.page) ?? '-'} / ${Math.round(m.pagePeak)} | ${med(m.gpu) ?? '-'} / ${Math.round(m.gpuPeak)}` : '- | -') + ' | ' + (L ? `${Math.round(L.page)} / ${Math.round(L.gpu)}` : '-'); } })];
 fs.writeFileSync(path.join(OUT, `sim-${LABEL}-summary.txt`), lines.join('\n') + '\n');
 console.log('\n' + lines.join('\n') + `\nfiles: ${OUT}/sim-${LABEL}-*`);
 server.close(); process.exit(0);
