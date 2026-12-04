@@ -320,7 +320,7 @@ let splashK = null;
 hooks.explosion = (x, y, z, r) => {
   const base = (splashK ? splashK.splash : 16) * (by && by.rival ? AI.dmg : 1), reach = splashK && splashK.reach ? splashK.reach : r * 2.4 + 4;
   if (!splashK || !splashK.own) for (const c of cars) {
-    if (c.dead) continue;
+    if (c.dead || (splashK && splashK.spare === c)) continue;
     const d = Math.hypot(c.x - x, c.z - z) - c.wide; if (d > reach) continue;
     const k = 1 - Math.max(0, d) / reach;
     damage(c, base * k, mode.friendly && !splashK ? null : by);   // in a friendly mode the map's own blasts (fuel tanks) hurt everyone
@@ -378,7 +378,9 @@ function wreck(c, who) {
     c.unit.kill(p, 6, chip);
     c.blowParts(cube, p, 16);
     sfx.play(c.maxHp > 200 ? 'bigboom' : 'carboom', 1, p.x, p.z); road.wrecked(p.x, p.z);
-    const was = by; by = who || (mode.friendly ? c : null); splashK = { splash: 18, reach: 18 };   // (friendly: the wreck's own blast spares the other cars)
+    // (friendly: the wreck's own blast spares the other cars. A race: it spares the car that wrecked it, which is
+    // usually right behind it, so blowing up the car in front doesn't throw you back: Will, 2026-12-03)
+    const was = by; by = who || (mode.friendly ? c : null); splashK = { splash: 18, reach: 18, spare: mode.softWrecks ? who : null };
     try { boom(p.x, 2.5, p.z, 5.5, 0.6, { maxDebris: 260, fire: true }, BUILDINGS.wreck); } finally { by = was; splashK = null; }
   }
   if (c.dummy) { c.respawnT = 2.6; if (who === player) toast('Target wrecked', 'Another one is on its way'); return; }   // no scrap for these
@@ -548,6 +550,7 @@ function bump(a, b) {
   }
   if (best <= 0) return;
   const d = Math.hypot(bx - ax, bz - az) || 1; _n.x = (bx - ax) / d; _n.z = (bz - az) / d;
+  if (mode.softWrecks && a.dead !== b.dead) { if (a.dead) plow(b, a, -_n.x, -_n.z, best, (ax + bx) / 2, (az + bz) / 2); else plow(a, b, _n.x, _n.z, best, (ax + bx) / 2, (az + bz) / 2); return; }
   const ma = a.dead ? 2.2 : a.spec.mass, mb = b.dead ? 2.2 : b.spec.mass, ia = 1 / ma, ib = 1 / mb;
   a.x -= _n.x * best * ia / (ia + ib); a.z -= _n.z * best * ia / (ia + ib); b.x += _n.x * best * ib / (ia + ib); b.z += _n.z * best * ib / (ia + ib);
   const vrel = (b.vx - a.vx) * _n.x + (b.vz - a.vz) * _n.z;
@@ -569,6 +572,34 @@ function bump(a, b) {
   sfx.play(hitSp > 38 ? 'crunch_heavy' : 'crunch', clamp(hitSp / 45, 0.35, 1.2), cp.x, cp.z, { gap: 0.1 });
   road.meet(a, b, hitSp, cp.x, cp.z);
   if (a === player || b === player) game.shake = Math.min(1.4, game.shake + hitSp / 80);
+}
+// A car meeting a wreck in a race (bump, the mode's softWrecks; Will, 2026-12-03: "destroyed cars shouldn't block you.
+// I'll often blow up the car in front of me and then get stuck, especially on smaller more narrow tracks. I think it
+// should be hittable and make a small debris cloud"). The wreck is shoved clear (the car is never pushed back by it),
+// forwards and off the car's line, with a puff of dust and a few bits off it, and the car loses a little of its pace.
+const PLOW = {
+  keep: 0.9,     // the car keeps at least this share of its speed (a hard hit; a gentle one keeps more)
+  side: 0.5,     // the wreck is shoved off to the side by this share of the closing speed ...
+  spin: 3,       // ... and spun (radians a second)
+  gap: 0.5,      // seconds before the same wreck slows a car or puffs again
+};
+const _pc = new THREE.Vector3();
+function plow(car, w, nx, nz, over, x, z) {
+  w.x += nx * over; w.z += nz * over;
+  const vn = (car.vx - w.vx) * nx + (car.vz - w.vz) * nz;   // how fast the car closes on it
+  if (vn <= 0) return;
+  const s = Math.sin(car.yaw), c = Math.cos(car.yaw), side = (w.x - car.x) * c - (w.z - car.z) * s >= 0 ? 1 : -1;   // (which side of the car's line it is on: + left)
+  w.vx += nx * vn * 1.1 + c * side * vn * PLOW.side; w.vz += nz * vn * 1.1 - s * side * vn * PLOW.side;
+  w.yawRate += side * PLOW.spin;
+  if (w.plowT > game.time) return;
+  w.plowT = game.time + PLOW.gap;
+  if (!car.remote) { const k = 1 - (1 - PLOW.keep) * clamp(vn / 60, 0.3, 1); car.vx *= k; car.vz *= k; }
+  dust(x, 1.5, z, Math.round(6 + vn * 0.15), 3.5, 0.32, 0.3, 0.28);
+  sparks(x, 2, z, Math.round(4 + vn * 0.1), 1, 0.7, 0.3, 18);
+  if (!w.sunk) w.unit.hit(_pc.set(x, 2.2, z), clamp(0.6 + vn * 0.02, 0.6, 1.8), chip, 8);
+  sfx.play('crunch', clamp(vn / 50, 0.3, 0.9), x, z, { gap: 0.1 });
+  road.meet(car, w, Math.min(vn, 9), x, z);
+  if (car === player) game.shake = Math.min(1.2, game.shake + 0.15);
 }
 // what driving into the town feels like
 const crashHooks = {

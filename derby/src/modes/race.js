@@ -221,6 +221,7 @@ export function makeRace(G) {
     // also fights, as a rival does (the balance test drives, derby/tools/playtest.cjs)
     pilot(fight) { const m = recs.find((r) => r.me); if (m) m.car.driver = makeRacer(m.car, race, { autopilot: !fight, pace: 1, grip: 0.9 }); },
     go: 'Race',
+    softWrecks: true,   // main.js bump: a wreck is knocked aside and never stops a car (plow)
     get tip() { return LV.note || ''; },
     get note() { return `${G.MAP.laps || 3} laps, six cars, guns on. ${LV.note} Tuck in behind a car for a tow.`; },
     // the start card's difficulty buttons (main.js)

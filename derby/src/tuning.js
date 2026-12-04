@@ -141,6 +141,19 @@ export const CAM = {
 // Hammerdown strike, the horde breaking the base's wall) are left as they were.
 // [old] is the value before this block, or the town's own where the derby had none: setting every knob to it gives back
 // the old feel, apart from the glancing-hit and wall-easing rules in vehicle.js.
+// scraping a wall (vehicle.js wallSlide; Will, 2026-12-03, of the races: "I get stuck on the walls often"). A car that meets a
+// wall at a shallow angle has its nose turned along it and slides on, losing a little; a steep hit still stops it.
+// Before this a car touching a wall did not move along it at all that frame, and the grip turned it straight back in:
+// on Tokyo's course a car run into the wall at 10 to 35 degrees, hands off, made almost no way along it in 2 s.
+export const WALL = {
+  glance: 50,       // degrees: a hit at most this far off the wall's line turns the nose along it ...
+  turn: 5,          // ... at this many radians a second ...
+  peel: 4,          // ... to a line this many degrees out from the wall, so it comes off it
+  bounce: 0.15,     // [0.3] the share of the speed into the wall it bounces back with
+  scrub: 0.3,       // on a hit, the speed along the wall drops by this times the share of its speed that went into the wall
+  drag: 0.5,        // [about 0.9: 0.97 a frame] and while it scrapes along, by this share a second
+};
+
 export const BUILDINGS = {
   // driving into them (vehicle.js)
   smash: 40,        // [26] a car must meet a wall faster than this, square into it, to break through; slower it is

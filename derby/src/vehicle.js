@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { Unit } from '../../units/src/unit.js';
 import { solid, idx, ownerAt, bodies, WX, WZ } from '../../src/world.js';
 import { blast, dust } from '../../src/sim.js';
-import { CRASH, DRIFT, BUILDINGS } from './tuning.js';
+import { CRASH, DRIFT, BUILDINGS, WALL } from './tuning.js';
 import { EASY } from './sturdy.js';
 import { at as keptOut, nearestOut } from './keepout.js';
 import { MAP } from './maps/index.js';
@@ -269,6 +269,25 @@ export class Vehicle {
     out.x = nx; out.z = nz;
     return true;
   }
+  // Up against a wall whose face points (nx, nz) into it (WALL): a shallow hit turns the nose to run along it, a little
+  // out from it, so the tyres stop driving the car back in; and the car goes on by its speed along the wall, losing a
+  // little as it scrapes, as far as that takes it no further into the wall.
+  wallSlide(nx, nz, dt) {
+    const G = this._g || (this._g = {}), s = Math.sin(this.yaw), c = Math.cos(this.yaw), inn = s * nx + c * nz;
+    if (!this.dead && inn > 0 && inn < Math.sin(WALL.glance * Math.PI / 180) && this.speed > 8) {
+      const sg = s * -nz + c * nx >= 0 ? 1 : -1, pk = Math.sin(WALL.peel * Math.PI / 180);
+      const d = wrap(Math.atan2(-nz * sg - nx * pk, nx * sg - nz * pk) - this.yaw), turn = Math.sign(d) * Math.min(Math.abs(d), WALL.turn * dt);
+      if (this.hits(this.x, this.z, this.yaw + turn, G) <= this.hits(this.x, this.z, this.yaw, G)) { this.yaw = wrap(this.yaw + turn); this.yawRate = 0; }
+    }
+    const vn = this.vx * nx + this.vz * nz, f = Math.exp(-WALL.drag * dt);
+    if (vn > 0) { this.vx -= nx * vn; this.vz -= nz * vn; }
+    this.vx *= f; this.vz *= f;
+    const ax = this.vx * dt, az = this.vz * dt;
+    if (ax * ax + az * az > 1e-4) {
+      if (this.hits(this.x + ax, this.z + az, this.yaw, G) <= this.hits(this.x, this.z, this.yaw, G)) { this.x += ax; this.z += az; }
+      else { this.vx *= 0.4; this.vz *= 0.4; }   // (blocked along it too, in a corner: stopped, not held at speed where it stands)
+    }
+  }
   collide(dt, hooks) {
     const ox = this.x, oz = this.z, H = this._h || (this._h = {}), N = this._n || (this._n = { x: 0, z: 0 });
     let nx = ox + this.vx * dt, nz = oz + this.vz * dt;
@@ -289,6 +308,7 @@ export class Vehicle {
         if (H.wall || (vn <= BUILDINGS.smash && this.inWall < BUILDINGS.stuck)) {   // (a barrier never gives way)
           this.x += ex / e * 8 * dt; this.z += ez / e * 8 * dt;
           if (vn > 0) { this.vx += ex / e * vn; this.vz += ez / e * vn; }
+          this.wallSlide(-ex / e, -ez / e, dt);   // and on along it (WALL)
           this.touch();
           return;
         }
@@ -324,8 +344,14 @@ export class Vehicle {
       }
     }
     // stopped: back off a touch and lose the speed going into the wall; along it, the car slides on
-    if (face) { const vn = this.vx * N.x + this.vz * N.z; if (vn > 0) { this.vx -= N.x * vn * 1.3; this.vz -= N.z * vn * 1.3; } this.vx *= 0.97; this.vz *= 0.97; }
-    else if (H.front > H.back && vf > 0) { this.vx -= sy * vf * 1.3; this.vz -= cy * vf * 1.3; }
+    if (face) {
+      const vn = this.vx * N.x + this.vz * N.z;
+      if (vn > 0) {
+        const k = 1 - WALL.scrub * clamp(vn / (sp || 1), 0, 1), tx = this.vx - N.x * vn, tz = this.vz - N.z * vn;   // (a glancing hit loses little)
+        this.vx = tx * k - N.x * vn * WALL.bounce; this.vz = tz * k - N.z * vn * WALL.bounce;
+      }
+      this.wallSlide(N.x, N.z, dt);
+    } else if (H.front > H.back && vf > 0) { this.vx -= sy * vf * 1.3; this.vz -= cy * vf * 1.3; }
     else if (H.back > H.front && vf < 0) { this.vx -= sy * vf * 1.3; this.vz -= cy * vf * 1.3; }
     else { this.vx -= cy * vs * 1.4; this.vz += sy * vs * 1.4; }
     // a building is never broken into, but a hard hit still knocks a dent in its wall and brings down some of it
