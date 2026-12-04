@@ -24,6 +24,9 @@
 //   ROUNDS=7 (maps to play) START=arena (the first) MAX=300 (seconds a round may run before the next map) LIMIT=50 (minutes)
 //   UDID=<idevice_id -l> WD=4444 (safaridriver's port) SAMPLE=10 (seconds between lines) OUT=<folder for the files>
 //   POSE=app (default, the CrazyGames iPhone app) | web (no stand-in SDK: the game as a plain page in the frame)
+//   LOAD=1750: MB the host page holds before the game loads, standing in for the CrazyGames app's own site and ads, which
+//     share the page process there (pose.mjs ballast). Then iOS asks for memory back as each map plays, and its readings
+//     (less LOAD) give each map's size, and a kill shows a map that doesn't fit. The run stops after 3 reloads.
 // Files: phone-<label>-reports.jsonl (every report), phone-<label>-syslog.txt (the phone's log), phone-<label>-summary.txt.
 import fs from 'node:fs'; import path from 'node:path'; import { spawn, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url'; import { serveBuild, makeTally } from './pose.mjs';
@@ -31,7 +34,7 @@ import { fileURLToPath } from 'node:url'; import { serveBuild, makeTally } from 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIR = path.resolve(process.argv[2] || path.join(here, '..', 'dist', 'crazygames')), LABEL = process.argv[3] || 'phone';
 const E = process.env, ROUNDS = +(E.ROUNDS || 7), START = E.START || 'arena', MAX = +(E.MAX || 300), LIMIT = +(E.LIMIT || 50);
-const SAMPLE = +(E.SAMPLE || 10), WD = +(E.WD || 4444), POSE = E.POSE || 'app', OUT = path.resolve(E.OUT || '.');
+const SAMPLE = +(E.SAMPLE || 10), WD = +(E.WD || 4444), POSE = E.POSE || 'app', OUT = path.resolve(E.OUT || '.'), LOAD = +(E.LOAD || 0);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sh = (c) => { try { return execSync(c, { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim(); } catch (e) { return ''; } };
 const stamp = () => new Date().toTimeString().slice(0, 8);
@@ -44,21 +47,24 @@ process.on('exit', stop); process.on('SIGINT', () => process.exit(1));
 
 // the build, posed as the CrazyGames iPhone app, and the reports map by map (pose.mjs)
 const T = makeTally(say, path.join(OUT, `phone-${LABEL}-reports.jsonl`)), maps = T.maps;
-const server = await serveBuild(DIR, { pose: POSE, port: +(E.PORT || 0), tally: T });
+const server = await serveBuild(DIR, { pose: POSE, port: +(E.PORT || 0), tally: T, load: LOAD });
 const port = server.address().port;
-say(`serving ${DIR} on 127.0.0.1:${port} (pose: ${POSE === 'app' ? 'the CrazyGames iPhone app' : 'a plain page'})`);
+say(`serving ${DIR} on 127.0.0.1:${port} (pose: ${POSE === 'app' ? 'the CrazyGames iPhone app' : 'a plain page'}${LOAD ? `, the host holding ${LOAD} MB first as the app's own` : ''})`);
 
 // the phone's log: lines about memory and WebKit's page process to a file, a kill to the screen
 const logPath = path.join(OUT, `phone-${LABEL}-syslog.txt`), logFile = fs.createWriteStream(logPath);
 // a kill of the game's page (Safari's own page processes come and go all the time: those are not counted), e.g.
 // "com.apple.WebKit.WebContent exceeded mem limit: ActiveHard 2048 MB (fatal) ... killed by jetsam reason per-process-limit"
+const held = new Map();   // map name -> the most the page held when iOS asked for memory back during it (res+swap, MB)
 const KILL = /WebContent.*(exceeded mem limit[^(]*\(fatal\)|per-process-limit)|EXC_RESOURCE.*WebContent/i;
 if (sh('which idevicesyslog')) {
   const sl = spawn('idevicesyslog', UDID ? ['-u', UDID] : []); kids.push(sl);
   let buf = '';
   sl.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1);
     if (/jetsam|memorystatus|WebContent|com\.apple\.WebKit|EXC_RESOURCE|highwater|memory limit|MemoryPressure|Memory pressure|footprint/i.test(l)) logFile.write(l + '\n');
-    if (KILL.test(l) || /exceeded mem limit/i.test(l)) say('PHONE LOG ' + l.slice(0, 300)); } });
+    if (KILL.test(l) || /exceeded mem limit/i.test(l)) say('PHONE LOG ' + l.slice(0, 300));
+    const rel = /WebContent.*Memory pressure relief.*res\+swap = (\d+)\//i.exec(l);
+    if (rel) { const mb = Math.round(+rel[1] / 1048576), name = T.last ? T.last.map : 'loading', had = held.get(name) || 0; held.set(name, Math.max(had, mb)); if (mb >= had + 10) say(`page held ${mb} MB${LOAD ? ` (${mb - LOAD} less the app's ${LOAD})` : ''} | ${name}`); } } });
 } else say('no idevicesyslog: the phone log is not kept (brew install libimobiledevice)');
 
 // a public https address
@@ -117,6 +123,7 @@ while (Date.now() - t0 < LIMIT * 60000) {
   // the last map: its round over, or played past MAX (soak.js then leaves it running, with no map to go on to)
   const lastMap = maps.size >= ROUNDS ? [...maps.values()].pop() : null;
   if (lastMap && lastMap.playAt && Date.now() - lastMap.playAt > (MAX + 20) * 1000) break;
+  if (T.crashes >= 3) { say('the page was killed and reloaded 3 times: stopping'); break; }
   if (lastMap && r.state === 'over') { if (!overSince) overSince = Date.now(); else if (Date.now() - overSince > 15000) break; } else overSince = 0;
 }
 
@@ -125,7 +132,8 @@ if (wd && sid) { await wd('POST', `/session/${sid}/url`, { url: 'about:blank' })
 await sleep(1000); logFile.end(); T.end();
 
 // the summary
-const lines = [`${LABEL}: ${maps.size} map(s), ${T.reports} reports, ${T.crashes} reload(s) after a kill | ${new Date().toISOString()}`, ...T.table()];
+const lines = [`${LABEL}: ${maps.size} map(s), ${T.reports} reports, ${T.crashes} reload(s) after a kill${LOAD ? `, the host holding ${LOAD} MB as the app's own` : ''} | ${new Date().toISOString()}`,
+  ...T.table({ head: 'page held, most (res+swap MB)' + (LOAD ? ` / less the ${LOAD}` : ''), cell: (name) => (held.has(name) ? held.get(name) + (LOAD ? ' / ' + (held.get(name) - LOAD) : '') : '-') })];
 const log = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').split('\n') : [];
 const limit = log.filter((l) => /Memory Limits/i.test(l) && /WebContent/i.test(l)).pop();
 const relief = log.filter((l) => /Memory pressure relief/i.test(l)).map((l) => { const m = /res\+swap = (\d+)\/(\d+)/.exec(l); return m ? Math.round(+m[1] / 1048576) : null; }).filter((v) => v != null);

@@ -15,15 +15,24 @@ export const SDK = `<script>(function () {
     ad: { requestAd: function (type, cb) { beat({ sdk: 'ad ' + type }); setTimeout(function () { cb.adStarted && cb.adStarted(); setTimeout(function () { cb.adFinished && cb.adFinished(); }, 3000); }, 200); } },
     user: { isUserAccountAvailable: false, systemInfo: { device: { type: 'mobile' }, applicationType: 'apple_store' }, addAuthListener: function () {} } } };
 })();</script>`;
+// The rest of the CrazyGames app's page process, which the game shares there: their site and ads held about 1,752 MB of the
+// iPhone's 2,048 MB before Monster Destruction's game ran (MM's iPhone handoff, 2026-12-03). mb MB held by the host page
+// before the game's frame loads, filled with numbers that don't compress (iOS counts compressed memory, so zeros are cheap).
+export const ballast = (mb) => `<script>(function () {
+  var t0 = performance.now(), keep = window.__ballast = [], x = 2463534242, CH = 32, err = '';
+  try { for (var got = 0; got < ${+mb}; got += CH) { var a = new Uint32Array(CH * 262144); for (var i = 0; i < a.length; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; a[i] = x; } keep.push(a); } } catch (e) { err = ' ' + e; }
+  try { navigator.sendBeacon('/log', JSON.stringify({ note: 'the host holds ' + keep.length * CH + ' of ${+mb} MB for the app (' + Math.round(performance.now() - t0) + ' ms)' + err })); } catch (e) {}
+})();</script>`;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.webp': 'image/webp', '.png': 'image/png', '.json': 'application/json' };
 
-// the build on 127.0.0.1 (port 0: any free one); pose 'app' puts the stand-in SDK in, 'web' leaves the game a plain page
-export async function serveBuild(DIR, { pose = 'app', port = 0, tally }) {
+// the build on 127.0.0.1 (port 0: any free one); pose 'app' puts the stand-in SDK in, 'web' leaves the game a plain page;
+// load: MB the host holds first as the app's own (ballast above)
+export async function serveBuild(DIR, { pose = 'app', port = 0, tally, load = 0 }) {
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     if (req.method === 'POST' && (u.pathname === '/report' || u.pathname === '/log')) {
       let b = ''; req.on('data', (c) => (b += c));
-      req.on('end', () => { try { const j = JSON.parse(b); if (u.pathname === '/report') tally.onReport(j); else if (j.sdk) tally.onSdk(j.sdk); } catch (e) { /* not ours */ } res.writeHead(204); res.end(); });
+      req.on('end', () => { try { const j = JSON.parse(b); if (u.pathname === '/report') tally.onReport(j); else if (j.sdk) tally.onSdk(j.sdk); else if (j.note) tally.onNote(j.note); } catch (e) { /* not ours */ } res.writeHead(204); res.end(); });
       return;
     }
     const f = path.join(DIR, decodeURIComponent(u.pathname === '/' ? '/index.html' : u.pathname));
@@ -32,7 +41,7 @@ export async function serveBuild(DIR, { pose = 'app', port = 0, tally }) {
     if (f === path.join(DIR, 'index.html')) {
       const s = body.toString(), tag = /<script src="https:\/\/sdk\.crazygames\.com[^>]*><\/script>/;
       if (!tag.test(s)) { res.writeHead(500); return res.end('the host page has changed: no CrazyGames SDK script to stand in for'); }
-      body = Buffer.from(s.replace(tag, pose === 'app' ? SDK : ''));
+      body = Buffer.from(s.replace(tag, (load > 0 ? ballast(load) : '') + (pose === 'app' ? SDK : '')));
     }
     res.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' }); res.end(body);
   });
@@ -58,6 +67,7 @@ export function makeTally(say, repPath) {
     m.pauses = Math.max(m.pauses, r.pauseCount || 0); m.last = r;
   };
   // loadingStart / loadingStop: from leaving one map (or the host starting) to the next one built, as CrazyGames counts it
+  t.onNote = (what) => say('host page: ' + what);
   t.onSdk = (what) => {
     if (what === 'loadingStart') { t.loadAt = Date.now(); return; }
     if (what === 'loadingStop') { if (t.loadAt) { t.ready.push((Date.now() - t.loadAt) / 1000); say(`map ${t.ready.length} ready in ${t.ready[t.ready.length - 1].toFixed(1)} s (loadingStart to loadingStop)`); } t.loadAt = 0; return; }
