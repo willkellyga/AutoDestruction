@@ -26,7 +26,8 @@
 //   POSE=app (default, the CrazyGames iPhone app) | web (no stand-in SDK: the game as a plain page in the frame)
 //   LOAD=1750: MB the host page holds before the game loads, standing in for the CrazyGames app's own site and ads, which
 //     share the page process there (pose.mjs ballast). Then iOS asks for memory back as each map plays, and its readings
-//     (less LOAD) give each map's size, and a kill shows a map that doesn't fit. The run stops after 3 reloads.
+//     (less LOAD) give each map's size, and a kill shows a map that doesn't fit. After a kill the page is opened again
+//     (from the first map); the run stops after 3 kills.
 // Files: phone-<label>-reports.jsonl (every report), phone-<label>-syslog.txt (the phone's log), phone-<label>-summary.txt.
 import fs from 'node:fs'; import path from 'node:path'; import { spawn, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url'; import { serveBuild, makeTally } from './pose.mjs';
@@ -55,6 +56,8 @@ say(`serving ${DIR} on 127.0.0.1:${port} (pose: ${POSE === 'app' ? 'the CrazyGam
 const logPath = path.join(OUT, `phone-${LABEL}-syslog.txt`), logFile = fs.createWriteStream(logPath);
 // a kill of the game's page (Safari's own page processes come and go all the time: those are not counted), e.g.
 // "com.apple.WebKit.WebContent exceeded mem limit: ActiveHard 2048 MB (fatal) ... killed by jetsam reason per-process-limit"
+const killed = new Set();   // page processes iOS killed (by pid), counted as they happen
+let onKill = () => {};       // set below once Safari is under automation: open the page again
 const held = new Map();   // map name -> the most the page held when iOS asked for memory back during it (res+swap, MB)
 const KILL = /WebContent.*(exceeded mem limit[^(]*\(fatal\)|per-process-limit)|EXC_RESOURCE.*WebContent/i;
 if (sh('which idevicesyslog')) {
@@ -63,6 +66,7 @@ if (sh('which idevicesyslog')) {
   sl.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1);
     if (/jetsam|memorystatus|WebContent|com\.apple\.WebKit|EXC_RESOURCE|highwater|memory limit|MemoryPressure|Memory pressure|footprint/i.test(l)) logFile.write(l + '\n');
     if (KILL.test(l) || /exceeded mem limit/i.test(l)) say('PHONE LOG ' + l.slice(0, 300));
+    if (KILL.test(l)) { const pid = (/WebContent\D{0,4}(\d+)/.exec(l) || [])[1] || String(Date.now() >> 13); if (!killed.has(pid)) { killed.add(pid); onKill(); } }
     const rel = /WebContent.*Memory pressure relief.*res\+swap = (\d+)\//i.exec(l);
     if (rel) { const mb = Math.round(+rel[1] / 1048576), name = T.last ? T.last.map : 'loading', had = held.get(name) || 0; held.set(name, Math.max(had, mb)); if (mb >= had + 10) say(`page held ${mb} MB${LOAD ? ` (${mb - LOAD} less the app's ${LOAD})` : ''} | ${name}`); } } });
 } else say('no idevicesyslog: the phone log is not kept (brew install libimobiledevice)');
@@ -101,15 +105,23 @@ else {
   const sd = spawn('safaridriver', ['-p', String(WD)]); kids.push(sd); await sleep(2500);
   wd = async (method, p, body) => { const r = await fetch('http://127.0.0.1:' + WD + p, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(method + ' ' + p + ' ' + r.status + ' ' + JSON.stringify(j).slice(0, 300)); return j.value; };
   const caps = { browserName: 'safari', platformName: 'iOS', 'safari:deviceType': 'iPhone' }; if (UDID) caps['safari:deviceUDID'] = UDID;
-  try { sid = (await wd('POST', '/session', { capabilities: { alwaysMatch: caps } })).sessionId; } catch (e) { console.log('safaridriver could not open the phone\'s Safari: ' + e.message + '\n(is the phone unlocked, with Remote Automation on? or run with NOWD=1 and tap the link)'); process.exit(1); }
+  const session = async () => { sid = (await wd('POST', '/session', { capabilities: { alwaysMatch: caps } })).sessionId; };
+  try { await session(); } catch (e) { console.log('safaridriver could not open the phone\'s Safari: ' + e.message + '\n(is the phone unlocked, with Remote Automation on? or run with NOWD=1 and tap the link)'); process.exit(1); }
   say('Safari on the phone is under automation');
-  const open = () => wd('POST', `/session/${sid}/url`, { url: LINK }).catch((e) => say('open: ' + e.message));
+  // a killed page takes the automation session with it ("invalid session id"): then a new session opens the page
+  const open = () => wd('POST', `/session/${sid}/url`, { url: LINK }).catch(async (e) => {
+    if (!/invalid session|404/i.test(e.message)) return say('open: ' + e.message);
+    say('Safari\'s automation session ended with the page: starting a new one');
+    try { await session(); await wd('POST', `/session/${sid}/url`, { url: LINK }); } catch (e2) { say('open again: ' + e2.message); }
+  });
   // pinggy's free warning page: press its button, for a minute after each opening, until the game reports
   const SCREEN = "const t = document.body ? document.body.innerText : ''; if (!/pinggy|about to visit|served for free/i.test(t)) return 'page';"
     + " const b = [...document.querySelectorAll('button, input[type=submit], input[type=button], a')].find((e) => /^\\s*(enter|continue|visit)/i.test(e.innerText || e.value || ''));"
     + " if (b) { b.click(); return 'pressed ' + (b.innerText || b.value || '').trim().slice(0, 30); } return 'warning page, no button';";
   const pass = async () => { for (let i = 0; i < 20 && !T.reports; i++) { await sleep(3000); const r = await wd('POST', `/session/${sid}/execute/sync`, { script: SCREEN, args: [] }).catch(() => ''); if (r && r !== 'page') say('tunnel warning page: ' + r); } };
   open(); pass();
+  // after a kill, open the page again (it starts over from the first map)
+  onKill = () => { if (killed.size < 3) setTimeout(() => { say(`page killed (${killed.size}): opening it again`); open(); }, 5000); };
   // the phone may not find the new name yet ("server can't be found"): open it again until the game reports
   (async () => { for (let i = 0; i < 4 && !T.reports; i++) { await sleep(45000); if (!T.reports) { say('no report from the page yet: opening it again'); open(); pass(); } } })();
 }
@@ -123,7 +135,7 @@ while (Date.now() - t0 < LIMIT * 60000) {
   // the last map: its round over, or played past MAX (soak.js then leaves it running, with no map to go on to)
   const lastMap = maps.size >= ROUNDS ? [...maps.values()].pop() : null;
   if (lastMap && lastMap.playAt && Date.now() - lastMap.playAt > (MAX + 20) * 1000) break;
-  if (T.crashes >= 3) { say('the page was killed and reloaded 3 times: stopping'); break; }
+  if (killed.size >= 3) { await sleep(5000); say('the page was killed 3 times: stopping'); break; }
   if (lastMap && r.state === 'over') { if (!overSince) overSince = Date.now(); else if (Date.now() - overSince > 15000) break; } else overSince = 0;
 }
 
