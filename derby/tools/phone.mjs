@@ -25,8 +25,8 @@
 //   UDID=<idevice_id -l> WD=4444 (safaridriver's port) SAMPLE=10 (seconds between lines) OUT=<folder for the files>
 //   POSE=app (default, the CrazyGames iPhone app) | web (no stand-in SDK: the game as a plain page in the frame)
 // Files: phone-<label>-reports.jsonl (every report), phone-<label>-syslog.txt (the phone's log), phone-<label>-summary.txt.
-import fs from 'node:fs'; import http from 'node:http'; import path from 'node:path'; import { spawn, execSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import fs from 'node:fs'; import path from 'node:path'; import { spawn, execSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url'; import { serveBuild, makeTally } from './pose.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIR = path.resolve(process.argv[2] || path.join(here, '..', 'dist', 'crazygames')), LABEL = process.argv[3] || 'phone';
@@ -42,73 +42,23 @@ const UDID = E.UDID || sh('idevice_id -l').split('\n')[0] || '';
 const kids = []; const stop = () => { for (const k of kids) try { k.kill(); } catch (e) { /* gone */ } };
 process.on('exit', stop); process.on('SIGINT', () => process.exit(1));
 
-// the CrazyGames SDK as their iPhone app hands it to a game: no account, sound on, a video ad that plays for 3 s
-const SDK = `<script>(function () {
-  function beat(x) { try { navigator.sendBeacon('/log', JSON.stringify(x)); } catch (e) {} }
-  var sl = [];
-  window.CrazyGames = { SDK: { environment: 'crazygames', init: function () { beat({ sdk: 'init' }); return Promise.resolve(); },
-    game: { settings: { muteAudio: false, disableChat: false }, addSettingsChangeListener: function (f) { sl.push(f); },
-      gameplayStart: function () { beat({ sdk: 'gameplayStart' }); }, gameplayStop: function () { beat({ sdk: 'gameplayStop' }); },
-      loadingStart: function () { beat({ sdk: 'loadingStart' }); }, loadingStop: function () { beat({ sdk: 'loadingStop' }); }, happytime: function () {} },
-    ad: { requestAd: function (type, cb) { beat({ sdk: 'ad ' + type }); setTimeout(function () { cb.adStarted && cb.adStarted(); setTimeout(function () { cb.adFinished && cb.adFinished(); }, 3000); }, 200); } },
-    user: { isUserAccountAvailable: false, systemInfo: { device: { type: 'mobile' }, applicationType: 'apple_store' }, addAuthListener: function () {} } } };
-})();</script>`;
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.webp': 'image/webp', '.png': 'image/png', '.json': 'application/json' };
-
-// what the reports say, map by map
-const maps = new Map();   // map name -> { n, load, js, fps: [], low, worst, q: [], step: [], draw: [], errors, last, crashed, pauses, screen }
-let last = null, lastAt = 0, reports = 0, crashes = 0;
-const repFile = fs.createWriteStream(path.join(OUT, `phone-${LABEL}-reports.jsonl`));
-function onReport(r) {
-  reports++; last = r; lastAt = Date.now(); repFile.write(JSON.stringify({ at: new Date().toISOString(), ...r }) + '\n');
-  let m = maps.get(r.map);
-  if (!m) { m = { n: maps.size + 1, load: null, js: r.jsMs, fps: [], low: null, worst: 0, q: [], step: [], draw: [], errors: 0, crashed: 0, pauses: 0, screen: r.screen, lowmem: null }; maps.set(r.map, m); say(`map ${m.n}: ${r.map} | JS check ${r.jsMs} ms (fast engine on: tens of ms; off: 1,000+) | screen ${r.screen} | https ${r.env && r.env.secure} | low memory ${r.env && r.env.lowmem} | in a frame ${r.env && r.env.framed}`); }
-  if (r.crashed) { m.crashed++; crashes++; say(`PAGE RELOADED: the last visit ended without saying goodbye (iOS likely killed the page) | map ${r.map}`); }
-  if (r.load && r.load.ready != null && m.load == null) m.load = r.load.ready;
-  if (r.state === 'play' && !m.playAt) m.playAt = Date.now();
-  if (r.state === 'play' && r.fps != null) { m.fps.push(r.fps); m.worst = Math.max(m.worst, r.worst || 0); if (r.stepMs != null) m.step.push(r.stepMs); if (r.drawMs != null) m.draw.push(r.drawMs); }
-  if (r.fpsMin != null) m.low = r.fpsMin;
-  if (m.q[m.q.length - 1] !== r.quality) m.q.push(r.quality);
-  if (r.errors > m.errors) { m.errors = r.errors; say(`page error on ${r.map}: ${r.lastError}`); }
-  m.pauses = Math.max(m.pauses, r.pauseCount || 0); m.last = r;
-}
-
-// the SDK's loadingStart / loadingStop: from leaving one map (or the host starting) to the next one built, as CrazyGames counts it
-const ready = []; let loadAt = 0;
-function onSdk(what) {
-  if (what === 'loadingStart') { loadAt = Date.now(); return; }
-  if (what === 'loadingStop') { if (loadAt) { ready.push((Date.now() - loadAt) / 1000); say(`map ${ready.length} ready in ${ready[ready.length - 1].toFixed(1)} s (loadingStart to loadingStop)`); } loadAt = 0; return; }
-  if (!/gameplay/.test(what)) say('CrazyGames SDK: ' + what);
-}
-const server = http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://x');
-  if (req.method === 'POST' && (u.pathname === '/report' || u.pathname === '/log')) {
-    let b = ''; req.on('data', (c) => (b += c));
-    req.on('end', () => { try { const j = JSON.parse(b); if (u.pathname === '/report') onReport(j); else if (j.sdk) onSdk(j.sdk); } catch (e) { /* not ours */ } res.writeHead(204); res.end(); });
-    return;
-  }
-  const f = path.join(DIR, decodeURIComponent(u.pathname === '/' ? '/index.html' : u.pathname));
-  if (!f.startsWith(DIR) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end(); }
-  let body = fs.readFileSync(f);
-  if (f === path.join(DIR, 'index.html')) {
-    const s = body.toString(), tag = /<script src="https:\/\/sdk\.crazygames\.com[^>]*><\/script>/;
-    if (!tag.test(s)) throw new Error('the host page has changed: no CrazyGames SDK script to stand in for');
-    body = Buffer.from(s.replace(tag, POSE === 'app' ? SDK : ''));
-  }
-  res.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' }); res.end(body);
-});
-await new Promise((r) => server.listen(+(E.PORT || 0), '127.0.0.1', r));
+// the build, posed as the CrazyGames iPhone app, and the reports map by map (pose.mjs)
+const T = makeTally(say, path.join(OUT, `phone-${LABEL}-reports.jsonl`)), maps = T.maps;
+const server = await serveBuild(DIR, { pose: POSE, port: +(E.PORT || 0), tally: T });
 const port = server.address().port;
 say(`serving ${DIR} on 127.0.0.1:${port} (pose: ${POSE === 'app' ? 'the CrazyGames iPhone app' : 'a plain page'})`);
 
 // the phone's log: lines about memory and WebKit's page process to a file, a kill to the screen
 const logPath = path.join(OUT, `phone-${LABEL}-syslog.txt`), logFile = fs.createWriteStream(logPath);
+// a kill of the game's page (Safari's own page processes come and go all the time: those are not counted), e.g.
+// "com.apple.WebKit.WebContent exceeded mem limit: ActiveHard 2048 MB (fatal) ... killed by jetsam reason per-process-limit"
+const KILL = /WebContent.*(exceeded mem limit[^(]*\(fatal\)|per-process-limit)|EXC_RESOURCE.*WebContent/i;
 if (sh('which idevicesyslog')) {
   const sl = spawn('idevicesyslog', UDID ? ['-u', UDID] : []); kids.push(sl);
   let buf = '';
   sl.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1);
     if (/jetsam|memorystatus|WebContent|com\.apple\.WebKit|EXC_RESOURCE|highwater|memory limit|MemoryPressure|Memory pressure|footprint/i.test(l)) logFile.write(l + '\n');
-    if (/exceeded mem limit|EXC_RESOURCE|WebContent.*(crash|terminat)|per-process-limit/i.test(l)) say('PHONE LOG ' + l.slice(0, 300)); } });
+    if (KILL.test(l) || /exceeded mem limit/i.test(l)) say('PHONE LOG ' + l.slice(0, 300)); } });
 } else say('no idevicesyslog: the phone log is not kept (brew install libimobiledevice)');
 
 // a public https address
@@ -152,19 +102,18 @@ else {
   const SCREEN = "const t = document.body ? document.body.innerText : ''; if (!/pinggy|about to visit|served for free/i.test(t)) return 'page';"
     + " const b = [...document.querySelectorAll('button, input[type=submit], input[type=button], a')].find((e) => /^\\s*(enter|continue|visit)/i.test(e.innerText || e.value || ''));"
     + " if (b) { b.click(); return 'pressed ' + (b.innerText || b.value || '').trim().slice(0, 30); } return 'warning page, no button';";
-  const pass = async () => { for (let i = 0; i < 20 && !reports; i++) { await sleep(3000); const r = await wd('POST', `/session/${sid}/execute/sync`, { script: SCREEN, args: [] }).catch(() => ''); if (r && r !== 'page') say('tunnel warning page: ' + r); } };
+  const pass = async () => { for (let i = 0; i < 20 && !T.reports; i++) { await sleep(3000); const r = await wd('POST', `/session/${sid}/execute/sync`, { script: SCREEN, args: [] }).catch(() => ''); if (r && r !== 'page') say('tunnel warning page: ' + r); } };
   open(); pass();
   // the phone may not find the new name yet ("server can't be found"): open it again until the game reports
-  (async () => { for (let i = 0; i < 4 && !reports; i++) { await sleep(45000); if (!reports) { say('no report from the page yet: opening it again'); open(); pass(); } } })();
+  (async () => { for (let i = 0; i < 4 && !T.reports; i++) { await sleep(45000); if (!T.reports) { say('no report from the page yet: opening it again'); open(); pass(); } } })();
 }
 
 // a line every SAMPLE s, until the last map's round is over (or LIMIT minutes)
 const t0 = Date.now(); let overSince = 0;
 while (Date.now() - t0 < LIMIT * 60000) {
   await sleep(SAMPLE * 1000);
-  const r = last || {}, quiet = last ? Math.round((Date.now() - lastAt) / 1000) : '-';
-  say(`${r.map || 'loading'} ${r.state || ''} | ${r.fps != null ? r.fps + ' fps' : '-'} low ${r.fpsMin ?? '-'} slowest ${r.worst ?? '-'} ms q${r.quality ?? '-'} | game ${r.stepMs ?? '-'} draw ${r.drawMs ?? '-'} ms | ${r.tris ? Math.round(r.tris / 1000) + 'k tris' : ''} ${r.cars ?? ''} cars | report ${quiet} s ago`);
-  if (last && Date.now() - lastAt > 30000) say(`NO REPORT FOR ${quiet} s: loading the next map, or the page died`);
+  const r = T.last || {}; say(T.line());
+  if (T.last && Date.now() - T.lastAt > 30000) say(`NO REPORT FOR ${Math.round((Date.now() - T.lastAt) / 1000)} s: loading the next map, or the page died`);
   // the last map: its round over, or played past MAX (soak.js then leaves it running, with no map to go on to)
   const lastMap = maps.size >= ROUNDS ? [...maps.values()].pop() : null;
   if (lastMap && lastMap.playAt && Date.now() - lastMap.playAt > (MAX + 20) * 1000) break;
@@ -173,18 +122,14 @@ while (Date.now() - t0 < LIMIT * 60000) {
 
 // leaving the page makes Safari log what its page process held ("Memory pressure relief"): open a blank page for that
 if (wd && sid) { await wd('POST', `/session/${sid}/url`, { url: 'about:blank' }).catch(() => {}); await sleep(6000); await wd('DELETE', `/session/${sid}`).catch(() => {}); }
-await sleep(1000); logFile.end(); repFile.end();
+await sleep(1000); logFile.end(); T.end();
 
 // the summary
-const med = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
-const avg = (a) => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : null);
-const lines = [`${LABEL}: ${maps.size} map(s), ${reports} reports, ${crashes} reload(s) after a kill | ${new Date().toISOString()}`,
-  'map | ready in (SDK loading) | first frame | JS check | fps median / lowest | slowest frame | quality steps | game / drawing ms | errors | pauses over 100 ms'];
-for (const [name, m] of maps) lines.push(`${name} | ${ready[m.n - 1] != null ? ready[m.n - 1].toFixed(1) + ' s' : '-'} | ${m.load == null ? '-' : (m.load / 1000).toFixed(1) + ' s'} | ${m.js} ms | ${med(m.fps) ?? '-'} / ${m.low ?? '-'} | ${m.worst} ms | ${m.q.join('>')} | ${avg(m.step) ?? '-'} / ${avg(m.draw) ?? '-'} | ${m.errors}${m.errors ? ' (' + (m.last.lastError || '') + ')' : ''} | ${m.pauses}${m.crashed ? ' | RELOADED ' + m.crashed + 'x' : ''}`);
+const lines = [`${LABEL}: ${maps.size} map(s), ${T.reports} reports, ${T.crashes} reload(s) after a kill | ${new Date().toISOString()}`, ...T.table()];
 const log = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').split('\n') : [];
 const limit = log.filter((l) => /Memory Limits/i.test(l) && /WebContent/i.test(l)).pop();
 const relief = log.filter((l) => /Memory pressure relief/i.test(l)).map((l) => { const m = /res\+swap = (\d+)\/(\d+)/.exec(l); return m ? Math.round(+m[1] / 1048576) : null; }).filter((v) => v != null);
-const kills = log.filter((l) => /exceeded mem limit|EXC_RESOURCE|per-process-limit/i.test(l));
+const kills = log.filter((l) => KILL.test(l));
 lines.push(`phone log: ${limit ? 'limit line: ' + limit.slice(-160) : 'no memory-limit line'} | page process held (res+swap, MB, each time iOS asked for memory back): ${relief.length ? relief.join(', ') + ' (most ' + Math.max(...relief) + ')' : 'no reading'} | kills ${kills.length}`);
 for (const k of kills.slice(0, 5)) lines.push('  ' + k.slice(0, 300));
 fs.writeFileSync(path.join(OUT, `phone-${LABEL}-summary.txt`), lines.join('\n') + '\n');
