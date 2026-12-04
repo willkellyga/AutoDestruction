@@ -385,6 +385,10 @@ function wreck(c, who) {
   }
   if (c.dummy) { c.respawnT = 2.6; if (who === player) toast('Target wrecked', 'Another one is on its way'); return; }   // no scrap for these
   if (c === player && game.state === 'test') { game.testEnd = Math.min(game.testEnd ?? 9, 1.8); toast('Wrecked!', 'Back to the garage'); return; }
+  // The round is over (the results are up, or on their way): a wreck now changes nothing. The player's car wrecked by a
+  // fire still burning after "Time!" used to put the game back to 'dead', then 'play', so the results card never came
+  // and the round went on for ever in an emptying arena (found on Meltdown Steelworks, 2026-12-04).
+  if (game.state === 'over' && (c === player || who === player)) { if (c === player) sfx.play('wrecked', 1); mode.wrecked(c, who); return; }
   if (c === player) {
     game.deaths++; keepSave(save);
     const r = mode.playerDown();
