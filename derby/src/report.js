@@ -19,7 +19,8 @@
 // first refused report stops them. ?report=0 turns it off. ?perf=1 also shows the numbers in a corner of the screen.
 export function startReports({ game, quality, renderer, MAP, cars, online, stats = {}, leaving = () => false }) {
   const args = new URLSearchParams(location.search);
-  const on = /^https?:$/.test(location.protocol) && args.get('report') !== '0';
+  // (not from the CrazyGames build: the page comes from their file server, which has no /report)
+  const on = /^https?:$/.test(location.protocol) && args.get('report') !== '0' && !(typeof __CG__ !== 'undefined' && __CG__);
   const overlay = args.get('perf') === '1';
   if (!on && !overlay) return { frame() {}, drawStart() {}, drawEnd() {} };   // (main.js calls all three every frame)
 

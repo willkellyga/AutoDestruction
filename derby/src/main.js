@@ -49,6 +49,7 @@ import { makeDirt } from './dirt.js';
 import { makeStreaks } from './streaks.js';
 import { makeNet, makeLobby, serverUrl, quickPlay } from './net.js';
 import { startSoak } from './soak.js';
+import { CG, cg, cgOn, midgame } from './cgame.js';
 import { makeLearn } from './learn.js';
 import { nextPart, firstBonus, barHtml } from './goal.js';
 import { makeCoach } from './coach.js';
@@ -63,7 +64,8 @@ const PROPS = { prop: true };
 const canvas = $('view');
 const MOBILE = navigator.maxTouchPoints > 0 && !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 // touch controls and auto-aim: on phones and tablets (or with ?touch=1 in the address)
-let TOUCH = MOBILE || /[?&]touch=1/.test(location.search);
+// (on CrazyGames: their device type, as they ask, and not touch detection)
+let TOUCH = CG ? cg.touchDevice(() => MOBILE || /[?&]touch=1/.test(location.search)) : MOBILE || /[?&]touch=1/.test(location.search);
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !MOBILE, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -190,6 +192,10 @@ composer.addPass(new OutputPass());
 const audioMix = makeMixer({ camera }); sfxBank(usedSets(SFX_BANK, audioMix)).then((b) => audioMix.load(b, SFX_NORM));   // (only the sets its cues reach, sfxuse.js; the served build fetches them, sfxfiles.js)
 for (const [k, v] of Object.entries(DEFAULT_TRIMS)) audioMix.setTrim(k, v);
 let muted = false, engine = null;
+// quiet: the player's own Sound off, CrazyGames' mute setting (it comes first: cgame.js), or a video ad playing
+let cgMute = CG && cg.muted(), adOn = false;
+const hush = () => muted || cgMute || adOn;
+if (CG) cg.onSettings(() => { cgMute = cg.muted(); sfx.on = !hush(); audioMix.on = !hush(); musicOn(); });
 const sfx = makeSounds(() => audioMix.ctx);
 // the music (music.js): the main theme all through the home zone (home, garage and shop, a mode's start card), and in a
 // round the map's own track where it has one
@@ -201,7 +207,7 @@ let radioOn = radio, radioT = 0;   // (the pick plays a moment after the last ta
 function roundMusic() { return radioOn === 'auto' ? ROUND_TRACK : radioOn; }
 const music = makeMusic(() => audioMix.ctx, roundMusic() ? ['theme', roundMusic()] : ['theme']);
 const HOME_ZONE = { garage: 1, menu: 1, test: 1 }, IN_ROUND = { play: 1, dead: 1 };
-function musicOn() { music.on = !muted && !document.hidden; }
+function musicOn() { music.on = !hush() && !document.hidden; }
 document.addEventListener('visibilitychange', musicOn);
 // browsers only start sound after a tap or key: the first one anywhere starts the theme on the home screen
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => initAudio(), { once: true, capture: true });
@@ -216,7 +222,7 @@ function initAudio() {
 const SOUND_AS = { crash: 'c.crunch', thud: 'c.thud', alarm: 'c.alarm', jet: 'c.jet', zap: 'laser' };
 function sound(name, vol = 1, x, y, z) {
   name = SOUND_AS[name] || name;
-  audioMix.on = !muted;
+  audioMix.on = !hush();
   const grp = x !== undefined && player && Math.hypot(x - player.x, z - player.z) > 140 ? 'city' : 'me';
   if (grp === 'city' && (name === 'crumble' || name === 'glass' || name === 'creak')) return;
   audioMix.play(name, vol, x, y, z, grp, 0.4);
@@ -234,7 +240,7 @@ fetchClips();   // (the sounds, asked for before the map is built so they come i
 Object.defineProperty(game, 'scrap', { get: () => save.scrap, set: (v) => { save.scrap = v; } });
 let savedT = 0;
 const fakeMon = { x: -9999, y: 0, z: -9999, S: 1, hp: 1e9, maxHp: 1e9, chargeT: 0, hurtT: 0, yaw: 0 };
-const civ = makeCivilians({ scene, camera, mon: fakeMon, game: { get state() { return 'idle'; }, time: 0 }, U: 2.5, R: () => 6, hurt() {}, toast() {}, addXp() {}, PROPS, muted: () => muted, mixer: audioMix, tanks: () => [], rivals: () => [], viewH: () => renderer.domElement.height, cubePx: () => 0 });
+const civ = makeCivilians({ scene, camera, mon: fakeMon, game: { get state() { return 'idle'; }, time: 0 }, U: 2.5, R: () => 6, hurt() {}, toast() {}, addXp() {}, PROPS, muted: () => hush(), mixer: audioMix, tanks: () => [], rivals: () => [], viewH: () => renderer.domElement.height, cubePx: () => 0 });
 const debris = civ.debris;
 // The drawing context lost and given back (a phone short of memory can take it away; Safari's engine did on Empire City
 // and Capital Circuit in a test on Will's Mac, 2026-12-02). The town's chunks, the cars' parts and the parked cars let go of
@@ -938,7 +944,19 @@ function over(title, lines = [], scrap = 0, more = null, sheet = null) {
   game.scrap += bonus; save.played = true; keepSave(save); coach.reset();
   $('dead').hidden = true;
   const run = showResults(title, lines, scrap, sheet || {}, bonus);
-  setTimeout(() => { if (game.state === 'over') { $('over').hidden = false; $('banner').classList.remove('on'); run(); if (document.exitPointerLock) document.exitPointerLock(); } }, 1600);
+  setTimeout(() => {
+    if (game.state !== 'over') return;
+    $('over').hidden = false; $('banner').classList.remove('on'); run(); if (document.exitPointerLock) document.exitPointerLock();
+    // CrazyGames: a moment of joy on a win, and a midgame video ad as the round ends (never during play or on a menu
+    // button; the SDK keeps them 3 minutes apart and skips the rest). The game and its sound stop while one plays.
+    if (CG) {
+      if (/win|standing|new best/i.test(title)) cg.happy();
+      midgame({
+        pause() { adOn = true; stopInput(); const c = audioMix.ctx; if (c && c.suspend) c.suspend().catch(() => {}); sfx.on = false; musicOn(); },
+        resume() { adOn = false; const c = audioMix.ctx; if (c && c.resume) c.resume().catch(() => {}); sfx.on = !hush(); musicOn(); },
+      });
+    }
+  }, 1600);
 }
 function overGo() {
   const m = overMore; if (!m || game.state !== 'over' || $('over').hidden) return;
@@ -1357,9 +1375,17 @@ function playAgain() { if (net) net.bye(); goOnline(MAP.id); }
   const box = $('home-cards');
   $('home-play').hidden = !CAN_ONLINE;
   for (const b of $('home-play').querySelectorAll('button')) b.addEventListener('click', () => { sfx.play('ui_open', 0.5); setPlay(b.dataset.p); });
-  // playtesting: own every car, weapon and part (kept in the save, so it holds for solo and online)
+  // playtesting: own every car, weapon and part (kept in the save, so it holds for solo and online). Only for playtesters
+  // since launch prep (2026-12-03: it was on every player's home screen, which skipped all the progression): ?playtest=1
+  // once turns it on in that browser, ?playtest=0 off. Never in the CrazyGames build.
+  const PLAYTEST = (() => {
+    if (CG) return false;
+    const m = /[?&]playtest=([01])/.exec(location.search);
+    try { if (m) localStorage.setItem('ad-playtest', m[1]); return localStorage.getItem('ad-playtest') === '1'; } catch (e) { return !!m && m[1] === '1'; }
+  })();
+  $('home-unlock').hidden = !PLAYTEST;
   $('home-unlock').addEventListener('click', () => {
-    if (!game.home) return;
+    if (!game.home || !PLAYTEST) return;
     for (const slot of Object.keys(PARTS)) save.owned[slot] = Object.keys(PARTS[slot]);
     keepSave(save); sfx.play('ui_coin', 0.7); toast('Everything unlocked', 'Every car and part is yours in the garage'); drawHome();
   });
@@ -1589,7 +1615,8 @@ function startGame(auto) {
   for (const k in did) did[k] = false; coach.reset();
   // phones and tablets: the whole screen for the round, where the browser allows it (a tap on Start counts as asking)
   const root = document.documentElement;
-  if (MOBILE && root.requestFullscreen && !document.fullscreenElement) { try { root.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch (err) { /* not allowed here */ } }
+  if (!CG && MOBILE && root.requestFullscreen && !document.fullscreenElement) {   // (CrazyGames: their page does full screen, and asks games not to)
+  try { root.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch (err) { /* not allowed here */ } }
   sfx.play('start', 0.9); setTimeout(() => sfx.play('ui_go', 0.8), 350);
   lockMouse(auto);
   mode.start();
@@ -1608,7 +1635,7 @@ addEventListener('keydown', (e) => {
   if (game.paused) { if ((e.code === 'Escape' || e.code === 'KeyP') && performance.now() - game.pausedAt > 350) pauseOff(); return; }
   if ((e.code === 'Escape' || e.code === 'KeyP') && (game.state === 'play' || game.state === 'dead')) { pauseOn(); return; }
   keys[e.code] = true; initAudio();
-  if (e.code === 'KeyM') { muted = !muted; sfx.on = !muted; musicOn(); }
+  if (e.code === 'KeyM') { muted = !muted; sfx.on = !hush(); musicOn(); }
   // the gadget is E (or Q) since 2026-11-25; Shift drifts with Space, so the left hand drifts without leaving W A S D
   if ((e.code === 'KeyE' || e.code === 'KeyQ') && !e.repeat && (game.state === 'play' || game.state === 'test') && player) gadget(player);
   if (e.code === 'KeyG' && game.home) openGarage('home');
@@ -1666,7 +1693,7 @@ $('over-maps').addEventListener('click', () => { if (net) toHome(); else { game.
 $('pause-b').addEventListener('click', pauseOn);
 $('pause-go').addEventListener('click', pauseOff);
 $('pause-again').addEventListener('click', () => { pauseOff(); try { sessionStorage.setItem(BRIEF, 'solo'); } catch (e) { /* home */ } chooseMap(MAP.id); });
-$('pause-sound').addEventListener('click', () => { muted = !muted; sfx.on = !muted; audioMix.on = !muted; musicOn(); drawPause(); });
+$('pause-sound').addEventListener('click', () => { muted = !muted; sfx.on = !hush(); audioMix.on = !hush(); musicOn(); drawPause(); });
 $('pause-auto').addEventListener('click', () => { autoFire = !autoFire; try { localStorage.setItem(AUTOFIRE, autoFire ? '1' : '0'); } catch (e) { /* this visit only */ } drawPause(); });
 $('pause-radio').addEventListener('click', () => {
   radio = RADIO[(RADIO.indexOf(radio) + 1) % RADIO.length];
@@ -1951,6 +1978,7 @@ const lookObjs = scene.children.slice(lookFrom); kindFrom(lookFrom, 'map look');
 // how the game runs on this device, for the server's /host page (report.js; ?perf=1 shows it on screen too)
 // on the way out (leave.js): the meshing worker and its copy of the world, both drawing contexts and the sound go first
 onLeave(() => {
+  if (CG) { cg.gameplay(false); cg.loading(true); }   // (the next map loads in the same frame on CrazyGames)
   stopMeshWorker();
   art.dispose();
   renderer.dispose(); renderer.forceContextLoss();
@@ -1964,7 +1992,10 @@ function frame(now) {
   if (innerWidth !== sizeW || innerHeight !== sizeH) resize();
   music.play(HOME_ZONE[game.state] ? 'theme' : IN_ROUND[game.state] ? roundMusic() : null);
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  // CrazyGames: a round being played or not (menus, results, garage, pause, an ad), told when it changes (cgame.js)
+  if (CG) cg.gameplay((game.state === 'play' || game.state === 'dead') && !game.paused && !adOn);
   if (window.__hold) return;   // tests step the game by hand (window.__derby.step)
+  if (adOn) return;            // a video ad over the game: everything waits for it
   const a = performance.now();
   step(dt);
   const b = performance.now();
@@ -2046,7 +2077,7 @@ function step(dt) {
   if (game.banner > 0 && (game.banner -= dt) <= 0) $('banner').classList.remove('on');
   // the engines and the tyres
   if (engine && player) {
-    const sp = Math.abs(player.fwd), on = !muted && (live || test || game.state === 'garage') && !player.dead, k = clamp(sp / player.spec.top, 0, 1.4);
+    const sp = Math.abs(player.fwd), on = !hush() && (live || test || game.state === 'garage') && !player.dead, k = clamp(sp / player.spec.top, 0, 1.4);
     sfx.listen(player.x, player.z, cam.yaw);
     const rev = game.revT > 0 ? Math.sin(Math.min(1, game.revT / 1.4) * Math.PI) : 0;   // an engine tried in the garage: a rev
     const E = PARTS.engine[player.load.engine] || {};
@@ -2060,7 +2091,7 @@ function step(dt) {
     engine.hum.set(on && arcG ? (arcG.t <= 0 ? 0.35 : 0.12) : 0, arcG && arcG.t <= 0 ? 1 : 0.8, player.x, player.z);
     // a flamethrower going: the player's, or else the nearest one
     const fl = player.flameT > 0 && !player.dead ? player : cars.filter((c) => c.flameT > 0 && !c.dead).sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z))[0];
-    engine.flame.set(!muted && fl ? (fl === player ? 0.8 : 0.6) : 0, fl === player ? 0.86 : 0.8, fl ? fl.x : player.x, fl ? fl.z : player.z);
+    engine.flame.set(!hush() && fl ? (fl === player ? 0.8 : 0.6) : 0, fl === player ? 0.86 : 0.8, fl ? fl.x : player.x, fl ? fl.z : player.z);
     engine.note.step(dt, player, near, on, rev);   // the engines' note, through the gears (enginesound.js)
   }
   document.body.classList.toggle('in-garage', game.state === 'garage');
@@ -2076,6 +2107,13 @@ followSun(player.x, player.z);
 music.fetchMusic();
 if (LOW_MEM) setTimeout(meshWorkerNow, 1500);   // (the meshing worker's copy of the world, after the build's peak: lowmem.js)
 if (window.__adLoad) window.__adLoad.built(() => sfxCount); else { const l = $('loading'); if (l) l.hidden = true; }
+if (CG) {
+  cg.loading(false);
+  // no page scroll from the wheel (the arrows and Space are stopped in the keydown handler), and the sound picked up
+  // again on a tap if the browser put it to sleep (CrazyGames' mobile checklist)
+  addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
+  addEventListener('pointerup', () => { const c = audioMix.ctx; if (c && c.state === 'suspended' && !adOn && !game.paused) c.resume().catch(() => {}); });
+}
 // online: the map is built, so this page is ready for the round (it starts by itself: net.js)
 if (net) net.ready_();
 // the home screen first; a mode's card instead when one was just picked, in an online round, or on a link into a room

@@ -23,6 +23,7 @@
 //
 // Without ?mp= in the address none of the round half runs, and the game is as it was.
 import { leavePage } from './leave.js';
+import { CG, cg } from './cgame.js';
 const Q = new URLSearchParams(location.search);
 export const ROUND = (Q.get('mp') || '').replace(/[^a-z0-9]/gi, '').slice(0, 16);
 const HOST0 = Q.get('h') || '';
@@ -71,7 +72,8 @@ const PAGE = Math.random().toString(36).slice(2, 5);
 export function myName() { return (store && store.getItem('ad-name')) || ''; }
 function setName(n) { try { store && store.setItem('ad-name', n); } catch (e) { /* private */ } }
 // a name for someone who never typed one (kept, so they are the same driver next time)
-const nameOrNew = () => { let n = myName(); if (!n) { n = 'Driver ' + (100 + Math.floor(Math.random() * 900)); setName(n); } return n; };
+// (on CrazyGames a logged-in player races under their CrazyGames username, as they ask: src/cg.js)
+const nameOrNew = () => { const u = CG && cg.userName(); if (u) return String(u).slice(0, 16); let n = myName(); if (!n) { n = 'Driver ' + (100 + Math.floor(Math.random() * 900)); setName(n); } return n; };
 const where = (map, extra) => { const u = new URL(location.href); u.search = ''; u.searchParams.set('map', map); for (const k in extra) if (extra[k]) u.searchParams.set(k, extra[k]); for (const k of ['server', 'as', 'touch']) if (Q.get(k)) u.searchParams.set(k, Q.get(k)); return u.toString(); };
 const roundUrl = (m) => where(m.map, { mp: m.round, h: m.host, r: m.room, quick: m.kind === 'quick' ? '1' : '' });   // (not ?q=: quality.js reads that as a held quality step, so every quick round was stuck on step 1)
 // back to the lobby after a friends' round: the same room
@@ -103,7 +105,7 @@ export function makeLobby({ $, MAP, onOpen, onShut, onQuick, onFail }) {
   if (!url || ROUND || !MODES.includes(modeKey(MAP.id))) { box.hidden = true; return null; }
   box.hidden = false;
   const nameEl = $('on-name'), panel = $('lobby'), list = $('lb-list'), title = $('lb-title'), sub = $('lb-sub'), startB = $('lb-start'), modesEl = $('lb-modes'), codeIn = $('on-code');
-  nameEl.value = myName() || ('Driver ' + (100 + Math.floor(Math.random() * 900)));
+  nameEl.value = (CG && cg.userName()) || myName() || ('Driver ' + (100 + Math.floor(Math.random() * 900)));
   nameEl.addEventListener('change', () => { const n = nameEl.value.trim().slice(0, 16) || 'Driver'; nameEl.value = n; setName(n); send({ t: 'name', name: n }); });
   let ws = null, want = null, st = null, tick = 0, gone = false;
   const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
@@ -189,7 +191,7 @@ export function makeNet(o) {
     ws = new WebSocket(url);
     // fresh: this page has just loaded (a reload mid-round has lost its car's score and, on the host, the bots: the relay
     // sends them back). After a dropped connection the page still has them.
-    ws.onopen = () => { send({ t: 'hello', where: 'game', id: ME, key: KEY, name: myName() || 'Driver', round: ROUND, fresh }); fresh = false; if (N.ready) sendReady(); };
+    ws.onopen = () => { send({ t: 'hello', where: 'game', id: ME, key: KEY, name: ((CG && cg.userName()) || myName() || 'Driver').slice(0, 16), round: ROUND, fresh }); fresh = false; if (N.ready) sendReady(); };
     ws.onmessage = (e) => { try { q.push(JSON.parse(e.data)); } catch (x) { /* not ours */ } };
     ws.onclose = () => { ws = null; if (!closed) setTimeout(connect, 1200); };
   }
