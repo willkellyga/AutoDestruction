@@ -130,7 +130,10 @@ async function round(browser, map, prof, first, o = {}) {
   // the results card: its text, and the buttons on it
   if (endT !== null) {
     await pg.evaluate(() => { for (let i = 0; i < 60; i++) window.__derby.step(1 / 30); });
-    await pg.waitForTimeout(2500);   // (the card comes up 1.6 real seconds after the round ends: main.js over)
+    // (the card comes up 1.6 real seconds after the round ends: main.js over; with two software-rendered browsers busy
+    // on Empire a frame can run long enough to push that past a fixed 2.5 s wait, so wait for the card itself, up to 15 s)
+    await pg.waitForFunction(() => !document.getElementById('over').hidden, null, { timeout: 15000 }).catch(() => {});
+    await pg.waitForTimeout(600);
     const card = await pg.evaluate(() => {
       const t = (id) => (document.getElementById(id) || {}).innerText || '';
       const btn = (id) => { const e = document.getElementById(id); return !!(e && !e.hidden && e.getBoundingClientRect().width > 0); };
