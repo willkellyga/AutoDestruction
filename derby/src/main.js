@@ -48,6 +48,7 @@ import { makeGround } from './ground.js';
 import { makeDirt } from './dirt.js';
 import { makeStreaks } from './streaks.js';
 import { makeNet, makeLobby, serverUrl, quickPlay } from './net.js';
+import { startSoak } from './soak.js';
 import { makeLearn } from './learn.js';
 import { nextPart, firstBonus, barHtml } from './goal.js';
 import { makeCoach } from './coach.js';
@@ -2088,4 +2089,6 @@ if (net) net.ready_();
   else if (!save.played && MAP.mode === 'brawl') firstVisit(); else showHome();
 }
 requestAnimationFrame((t) => { last = t; frame(t); });
+// hands-free play for device tests (?soak=1: soak.js)
+startSoak({ game, mode, player: () => player, MAP, chooseMap, pauseOff, brief: () => { try { sessionStorage.setItem(BRIEF, 'solo'); } catch (e) { /* home */ } } });
 window.__derby = { art, STARTER, net, specials, crumple, cube, room, gcam, garageLight, startTest, endTest, tryPart: (s, k) => onTry(s, k), dummies, renderer, mapLook, touch, aim: () => ({ lock: aimLock, sticky: cam.sticky, TOUCH, picked }), useTouch, step, render: () => { placeSky(); quality.draw(); }, quality, cars, game, player: () => player, fx, civ, blast, explode, world, stats, camera, keys, mouse, cam, MAP, mode, chooseMap, api, extras, damage, save, garage, openGarage, leaveGarage, startGame, firstVisit, shopFor, nextPart, pauseOn, pauseOff, toHome, setPlay, sfx, music, audioMix, mines, gadget, spawnPlayer, addCar, pickups, hazards, backdrop, keep, road, engine: () => engine };
