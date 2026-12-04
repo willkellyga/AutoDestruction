@@ -49,7 +49,7 @@ import { makeDirt } from './dirt.js';
 import { makeStreaks } from './streaks.js';
 import { makeNet, makeLobby, serverUrl, quickPlay } from './net.js';
 import { startSoak } from './soak.js';
-import { CG, cg, cgOn, midgame } from './cgame.js';
+import { CG, cg, cgOn, midgame, forget as forgetCG } from './cgame.js';
 import { makeLearn } from './learn.js';
 import { nextPart, firstBonus, barHtml } from './goal.js';
 import { makeCoach } from './coach.js';
@@ -2013,8 +2013,9 @@ const lookObjs = scene.children.slice(lookFrom); kindFrom(lookFrom, 'map look');
 // how the game runs on this device, for the server's /host page (report.js; ?perf=1 shows it on screen too)
 // on the way out (leave.js): the meshing worker and its copy of the world, both drawing contexts and the sound go first
 onLeave(() => {
-  if (CG) { cg.gameplay(false); cg.loading(true); }   // (the next map loads in the same frame on CrazyGames)
+  if (CG) { cg.gameplay(false); cg.loading(true); forgetCG(); }   // (the next map loads in the same frame on CrazyGames; cgame.js forget)
   stopMeshWorker();
+  world.freeWorld();   // the world's pools given back now, not when the browser next tidies up (src/world.js)
   art.dispose();
   renderer.dispose(); renderer.forceContextLoss();
   if (audioMix.ctx && audioMix.ctx.close) audioMix.ctx.close().catch(() => {});

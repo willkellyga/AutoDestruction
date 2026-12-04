@@ -29,3 +29,9 @@ export function midgame({ pause, resume }) {
   C.ad('midgame', { started() { on = true; pause(); }, done() { if (on) { on = false; resume(); } } });
   return true;
 }
+
+// Leaving the page for the next map (leave.js): the host keeps the settings listener this page gave it (main.js
+// cg.onSettings), and that one function kept this whole page alive behind the next one: its world, meshes and sounds,
+// so memory grew by a map's worth at every map change until iOS stopped the page (Will's iPhone, 2026-12-04: killed at
+// 2,048 MB on the fourth map; the iPhone Simulator: 377, 770, 1,113, 1,262 MB over four maps). So it is taken back here.
+export function forget() { try { const c = window.mmCG; if (c && c.forget) c.forget(); else if (c && Array.isArray(c.listeners)) c.listeners.length = 0; } catch (e) { /* not our host */ } }

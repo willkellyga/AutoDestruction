@@ -45,6 +45,10 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0;display:block;back
   const call = (f) => { if (!C.on) return; try { f(C.sdk); } catch (e) { console.warn('CrazyGames SDK', e); } };
   C.muted = () => !!(C.settings && C.settings.muteAudio);
   C.onSettings = (fn) => { C.listeners.push(fn); };
+  // a map change loads game.html again in the frame, and a listener kept here from the page before would keep that whole
+  // page alive (its world, meshes, sounds): each page takes its own back as it leaves (cgame.js forget), and any left
+  // over are dropped once the next page is up (onload below)
+  C.forget = () => { C.listeners = []; };
   // gameplay and loading are told once per change (the game says it every frame)
   C.gameplay = (on) => { on = !!on; if (on === C.playing) return; C.playing = on; call((s) => (on ? s.game.gameplayStart() : s.game.gameplayStop())); };
   C.loading = (on) => { on = !!on; if (on === C.loadingOn) return; C.loadingOn = on; call((s) => (on ? s.game.loadingStart() : s.game.loadingStop())); };
@@ -72,7 +76,9 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0;display:block;back
     const f = document.createElement('iframe');
     f.allow = 'autoplay; screen-wake-lock; gamepad; clipboard-write';
     f.src = 'game.html' + location.search;
-    f.addEventListener('load', () => { try { f.contentWindow.focus(); } catch (e) { /* not ours */ } document.getElementById('wait').hidden = true; });
+    f.addEventListener('load', () => {
+      try { const P = f.contentWindow.Function.prototype; C.listeners = C.listeners.filter((fn) => Object.getPrototypeOf(fn) === P); } catch (e) { C.listeners = []; }
+      try { f.contentWindow.focus(); } catch (e) { /* not ours */ } document.getElementById('wait').hidden = true; });
     document.body.appendChild(f);
   });
 })();
