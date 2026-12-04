@@ -12,8 +12,11 @@ import { CAIRO_PAD } from './cairo.js';
 import { cairoBase, cairoGround, cairoOver } from './cairo_water.js';
 import { DC_PAD } from './dc.js';
 import { dcBase, dcGround, dcOver } from './dc_water.js';
+import { lowMem } from './cg.js';
 
-export const GK = Math.min(8, Math.floor(4096 / Math.max(WX, WZ)));   // texels a voxel, kept inside a 4096 texture
+// texels a voxel, kept inside a 4096 texture. On a CrazyGames page on an iPhone or iPad (cg.js lowMem) inside 2048: the
+// 4096 one cost about 150 MB there (its canvas 64 MB, the texture with its smaller copies 85 MB), and memory is short
+export const GK = Math.min(8, Math.floor((lowMem() ? 2048 : 4096) / Math.max(WX, WZ)));
 export function groundCanvas() {
   const cv = document.createElement('canvas'); cv.width = WX * GK; cv.height = WZ * GK;
   const g = cv.getContext('2d');

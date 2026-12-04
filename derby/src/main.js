@@ -1,6 +1,6 @@
 // Auto Destruction: drive a gun car round Crumbletown (Monster Mayhem's town, its destruction and its tuning, used as
 // they are) and wreck waves of rival cars. Scrap from wrecks buys parts in the garage (garage.js, parts.js).
-import './flags.js';   // first: which world this page lays out (New York for the race), before src/world.js reads it
+import { LOW_MEM } from './flags.js';   // first: which world this page lays out (New York for the race), before src/world.js reads it
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -10,11 +10,13 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { WX, WZ, WY, CITY, solid, bodies, ownerAt, idx } from '../../src/world.js';
 import * as world from '../../src/world.js';
 import { look } from '../../src/mesh.js';
-import { hooks, stats, cfg, initSim, stepSim, blast, explode, setFocus, setParticleScale, sparks, dust, stopMeshWorker } from '../../src/sim.js';
+import { hooks, stats, cfg, initSim, stepSim, blast, explode, setFocus, setParticleScale, sparks, dust, stopMeshWorker, meshWorkerNow, gpuReset } from '../../src/sim.js';
+import { glLost } from '../../units/src/voxpart.js';
 import { makeCivilians } from '../../src/civilians.js';
 import { makeMixer } from '../../src/sfx.js';
 import { DEFAULT_TRIMS } from '../../src/sfx-trims.js';
 import { SFX_BANK, SFX_NORM } from '../../src/sfx-bank.js';
+import { usedSets } from './sfxuse.js';
 import { makeFx, WEAPONS } from '../../units/src/fx.js';
 import { Vehicle, newFrame } from './vehicle.js';
 import { makeDriver, clearLine } from './ai.js';
@@ -120,7 +122,35 @@ const floor = makeGround({ scene, renderer, MAP, mobile: MOBILE });   // the map
 kindFrom(kindAt, 'ground'); kindAt = scene.children.length;
 const backdrop = MAP.backdrop ? makeBackdrop({ scene, map: MAP, mobile: MOBILE, viewH: () => renderer.domElement.height, follow: () => player }) : null;
 kindFrom(kindAt, 'backdrop');
-initSim(scene);
+// Each batch of the town's chunks is drawn once as it is built, to nowhere (every corner lands outside the picture), so its
+// arrays go to the graphics card and are let go at once instead of all waiting for the first frame (src/sim.js initSim;
+// Monster Mayhem's main.js, the same). ?upearly=0 keeps the old way, for comparing.
+const UP_EARLY = !/[?&]upearly=0/.test(location.search);
+const upScene = new THREE.Scene(), upCam = new THREE.OrthographicCamera();
+upScene.matrixWorldAutoUpdate = false;
+upScene.overrideMaterial = new THREE.ShaderMaterial({ vertexShader: 'void main() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }', fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }' });
+function uploadNow(meshes) {
+  const clear = renderer.autoClear; renderer.autoClear = false;
+  const shown = meshes.map((m) => m.visible);   // (a far copy waits hidden until the detail pass shows it: sent all the same)
+  for (const m of meshes) { m.frustumCulled = false; m.visible = true; }
+  upScene.children = meshes;
+  try { renderer.render(upScene, upCam); } catch (e) { /* drawn with the first frame instead */ }
+  upScene.children = [];
+  meshes.forEach((m, i) => { m.frustumCulled = true; m.visible = shown[i]; });
+  renderer.autoClear = clear;
+}
+// On a page short of memory (lowmem.js) the far town starts as its far copy (src/sim.js farSkip): chunks well past the
+// far-detail distance of the step a phone starts on (quality.js, step 3) are built in full only as the car comes near.
+// ?farstart=0 or 1 forces it either way. Not on a held step (?q=), whose distances are not the ones here.
+const FAR_START = (() => {
+  const f = /[?&]farstart=([01])/.exec(location.search);
+  if (f ? f[1] === '0' : !(LOW_MEM && MOBILE)) return null;
+  if (!f && /[?&]q=\d/.test(location.search) && !/[?&]mp=/.test(location.search)) return null;
+  if (!UP_EARLY || !MAP.spawn) return null;
+  const k = MAP.lodK || 1;
+  return { x: MAP.spawn.x, z: MAP.spawn.z, d1: 300 * k, d2: 640 * k, slack: 140 };   // slack: a seat online or on the grid may be a little away
+})();
+initSim(scene, UP_EARLY ? uploadNow : null, LOW_MEM, FAR_START);
 kindAt = scene.children.length;
 const drifts = makeDrift({ scene, camera, mobile: MOBILE, el: $('drift'), soft: MAP.dirtAt ? (x, z) => (MAP.dirtAt(x, z) ? 1 : floor.dirtAt(x, z)) : floor.dirtAt });   // skid marks, tyre smoke, the drift meter (none on dirt, a map's own stretch of it too)
 const dirt = makeDirt({ scene, camera, renderer, floor, MAP, mobile: MOBILE });   // ruts, rooster tails, dust and clods off the wheels
@@ -156,7 +186,7 @@ const bloomPass = composer.passes[2], grade = composer.passes[3];
 composer.addPass(new OutputPass());
 
 // ---- sound: Monster Mayhem's mixer and recorded clips ------------------------------------------------------------
-const audioMix = makeMixer({ camera }); sfxBank(SFX_BANK).then((b) => audioMix.load(b, SFX_NORM));   // (the served build fetches them: sfxfiles.js)
+const audioMix = makeMixer({ camera }); sfxBank(usedSets(SFX_BANK, audioMix)).then((b) => audioMix.load(b, SFX_NORM));   // (only the sets its cues reach, sfxuse.js; the served build fetches them, sfxfiles.js)
 for (const [k, v] of Object.entries(DEFAULT_TRIMS)) audioMix.setTrim(k, v);
 let muted = false, engine = null;
 const sfx = makeSounds(() => audioMix.ctx);
@@ -205,6 +235,19 @@ let savedT = 0;
 const fakeMon = { x: -9999, y: 0, z: -9999, S: 1, hp: 1e9, maxHp: 1e9, chargeT: 0, hurtT: 0, yaw: 0 };
 const civ = makeCivilians({ scene, camera, mon: fakeMon, game: { get state() { return 'idle'; }, time: 0 }, U: 2.5, R: () => 6, hurt() {}, toast() {}, addXp() {}, PROPS, muted: () => muted, mixer: audioMix, tanks: () => [], rivals: () => [], viewH: () => renderer.domElement.height, cubePx: () => 0 });
 const debris = civ.debris;
+// The drawing context lost and given back (a phone short of memory can take it away; Safari's engine did on Empire City
+// and Capital Circuit in a test on Will's Mac, 2026-12-02). The town's chunks, the cars' parts and the parked cars let go of
+// their lists once they are on the graphics card (src/mesh.js, units/src/voxpart.js, src/civilians.js), so they can't just
+// be sent again: they are built again, as Monster Mayhem's main.js gpuBack does. Without this a restored page throws every
+// frame on a list that is gone and stays black.
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); });   // (asks the browser to give it back)
+canvas.addEventListener('webglcontextrestored', () => {
+  gpuReset();   // the town's meshes are asked for again (src/sim.js)
+  glLost();     // the cars' parts are built again when next drawn (units/src/voxpart.js)
+  civ.glLost(); // the parked cars' models and the far copies (src/civilians.js)
+  if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  if (floor.glBack) floor.glBack();   // the ground's ruts, drawn into a texture of their own: cleared (ground.js)
+});
 const cube = (x, y, z, vx, vy, vz, c, s) => debris.spawn(x, y, z, vx, vy, vz, c, s);
 // cars dent, their panels work loose and tear off, and they smoke as they are hurt (crumple.js)
 const crumple = makeCrumple({ scene }); crumple.setChip(cube);
@@ -2030,6 +2073,7 @@ spawnPlayer();
 followSun(player.x, player.z);
 // the loading screen (page.html) goes once a frame is drawn; the sounds were asked for at the top and play as they arrive
 music.fetchMusic();
+if (LOW_MEM) setTimeout(meshWorkerNow, 1500);   // (the meshing worker's copy of the world, after the build's peak: lowmem.js)
 if (window.__adLoad) window.__adLoad.built(() => sfxCount); else { const l = $('loading'); if (l) l.hidden = true; }
 // online: the map is built, so this page is ready for the round (it starts by itself: net.js)
 if (net) net.ready_();
