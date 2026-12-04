@@ -19,7 +19,10 @@ import { RACE } from '../tuning.js';
 import { PARTS, racerBuild } from '../parts.js';
 
 const RESPAWN = 2.5, COUNT = 3;
-const PRIZE = [300, 200, 120, 80, 50, 30];   // by place, on Normal (each rival you wreck already pays 100 as it happens)
+// by place, on Normal (each rival you wreck already pays 100 as it happens). Raised 2026-12-03 from 300, 200, 120, 80,
+// 50, 30: in a fresh career played through, a race paid 330 to 800 scrap against 1,000 to 3,000 for an arena or a
+// zombie map of the same few minutes, so a podium now pays about what a zombie round does.
+const PRIZE = [1000, 750, 550, 400, 300, 200];
 const CLOSE = 40;                     // seconds the race stays open after the winner finishes
 const CLOSE_MAX = 150;                // online, at most this long, however much slower the player's car (see closeAfter)
 // seconds after the player takes the flag before the results: a moment for the banner, no more (Will, 2026-11-24:
