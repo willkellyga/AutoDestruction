@@ -13,6 +13,7 @@
 //   FRESH=0 one page going from map to map as soak does (in soak's order, from the first of MAPS), as a player would:
 //           shows whether a map's memory is let go when the next one loads
 //   PLAY=90 (seconds of play a map) SAMPLE=5 SIM='iPhone 17 Pro' (a booted device is used if there is one) OUT=.
+//   EXTRA='mw=0&...' adds to the page's address (to compare a switch)
 //   DETAIL=1 keeps `footprint`'s full breakdown (by kind of memory) at each map's biggest reading
 // Files: sim-<label>-reports.jsonl, sim-<label>-summary.txt, and with DETAIL sim-<label>-<map>-page.txt / -gpu.txt.
 import fs from 'node:fs'; import path from 'node:path'; import { execSync } from 'node:child_process'; import { fileURLToPath } from 'node:url';
@@ -59,7 +60,7 @@ function sample() {
 }
 const freshSafari = async () => { simctl('terminate booted com.apple.mobilesafari'); await sleep(2500); before = new Set(simProcs().map((p) => p.pid)); };
 const opening = (id) => { opened = id; openedAt = Date.now(); };
-const link = (id, n) => `http://localhost:${port}/?map=${id}&soak=${n}&soakmax=${PLAY}&report=1&perf=1`;
+const link = (id, n) => `http://localhost:${port}/?map=${id}&soak=${n}&soakmax=${PLAY}&report=1&perf=1${E.EXTRA ? '&' + E.EXTRA : ''}`;
 console.log(`=== ${LABEL}: ${FRESH ? 'each map on its own' : 'one page, map to map'} (${MAPS.join(', ')}), ${PLAY} s of play a map, in the Simulator's Safari (${device})`);
 
 // play until the map has been played PLAY s (or its round ends), at most PLAY + 180 s
