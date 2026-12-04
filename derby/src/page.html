@@ -86,8 +86,8 @@ body.in-garage #touch, body.in-garage #cross { display: none; }
 #banner.on { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 #banner b { display: block; font-family: var(--f-logo); font-weight: 400; font-size: 64px; color: var(--hot); text-transform: uppercase; text-shadow: 0 4px 0 var(--tar), 0 8px 18px rgba(0,0,0,0.5); }
 #banner span { font-size: 20px; }
-/* as wide as its longest line (left: 50% alone left it half the screen, so a portrait phone broke "FREE-FOR-ALL" after "FREE-FOR-", 2026-12-04) */
-#banner { width: max-content; max-width: calc(100vw - 24px); }
+/* as wide as their longest line (left: 50% alone left them half the screen, so a portrait phone broke "FREE-FOR-ALL" after "FREE-FOR-" and a wreck message ran to three lines, 2026-12-04) */
+#banner, #toast { width: max-content; max-width: calc(100vw - 24px); }
 @media (max-width: 560px) { #banner b { font-size: min(64px, 12vw); } }
 .card { position: fixed; inset: 0; display: flex; overflow-y: auto; background: radial-gradient(ellipse at center, rgba(20,16,12,0.35), rgba(10,8,6,0.82)); z-index: 5; }
 .card > div { text-align: center; max-width: min(560px, 100%); padding: 24px; margin: auto; box-sizing: border-box; }
