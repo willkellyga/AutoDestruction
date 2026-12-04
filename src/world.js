@@ -61,10 +61,18 @@ const STEP = 4096;
 let cap = 8192, used = 1, fcap = 2048, fused = 1;
 let voxP = new Uint8Array(cap * BN), ownP = new Uint16Array(cap * BN);
 let fxP = new Uint8Array(fcap * BN);
+// The page is going (src/main.js leavePage): the pools are let go now, not whenever the browser next tidies up. On an
+// iPhone that can be long after the next screen has started building (the CrazyGames app, 2026-11-29: a second round
+// died at its first picture while the first round was still held).
+export function freeWorld() { for (const a of [voxP, ownP, fxP]) { try { const b = a.buffer; if (b.transfer && !b.detached) b.transfer(0); } catch (e) { /* let go when tidied */ } } }
 const bricks = [];                                           // every brick that has a slot, for walking the world
 const brickOf = (i) => ((i >> 3) & 127) | ((i >> 13) & 127) << 7 | (i >> 23) << 14;
 const cellOf = (i) => (i & 7) | ((i >> 10) & 7) << 3 | ((i >> 20) & 7) << 6;
-function grown(a, n) { const b = new a.constructor(n); b.set(a); return b; }
+// Memory (Safari, 2026-11-30): an outgrown pool is handed back at once (ArrayBuffer.transfer(0)), as freeWorld does, not
+// left for the garbage collector: rubble landing in empty bricks grows the pools during a round, 30 to 60 MB a copy, and
+// Safari can leave those for minutes. Nothing keeps a pool past a call (every read goes through voxP/ownP/fxP here).
+function freeBuf(a) { const B = a && a.buffer; if (!B || typeof B.transfer !== 'function' || B.detached || a.byteOffset || a.byteLength !== B.byteLength) return; try { B.transfer(0); } catch (e) { /* left for the collector */ } }
+function grown(a, n) { const b = new a.constructor(n); b.set(a); freeBuf(a); return b; }
 function alloc(b) {
   if (used === cap) { cap += STEP; voxP = grown(voxP, cap * BN); ownP = grown(ownP, cap * BN); }
   bricks.push(b);
@@ -93,7 +101,7 @@ export function setSoot(i, v) { setFx(i, 3, v > 252 ? 252 : v & 252); }
 // from then on (wlog.on) every write above notes the cell's handle, and takeWrites() packs those cells' new values to send
 // with the next request: [handle, material | owner << 8, damage byte] for each. A cell written twice is sent twice.
 export const wlog = { on: false, a: new Int32Array(8192), n: 0 };
-function note(i) { if (wlog.n === wlog.a.length) { const b = new Int32Array(wlog.n * 2); b.set(wlog.a); wlog.a = b; } wlog.a[wlog.n++] = i; }
+function note(i) { if (wlog.n === wlog.a.length) { const b = new Int32Array(wlog.n * 2); b.set(wlog.a); freeBuf(wlog.a); wlog.a = b; } wlog.a[wlog.n++] = i; }
 export function takeWrites() {
   const n = wlog.n, a = wlog.a, w = new Int32Array(n * 3);
   for (let j = 0; j < n; j++) { const i = a[j], b = brickOf(i), c = cellOf(i), o = tab[b], f = ftab[b]; w[j * 3] = i; w[j * 3 + 1] = o ? voxP[o + c] | ownP[o + c] << 8 : 0; w[j * 3 + 2] = f ? fxP[f + c] : 0; }
@@ -111,8 +119,11 @@ export function storeLoad(s) {
   if (s.WX !== WX || s.WY !== WY || s.WZ !== WZ) throw new Error('map size differs: ' + [s.WX, s.WY, s.WZ] + ' here ' + [WX, WY, WZ]);
   MAT_R.set(s.rgb[0]); MAT_G.set(s.rgb[1]); MAT_B.set(s.rgb[2]);   // the page's colours (the worker is built without three.js)
   tab.set(s.tab); ftab.set(s.ftab); used = s.used; fused = s.fused;
-  cap = used + STEP; voxP = new Uint8Array(cap * BN); ownP = new Uint16Array(cap * BN); voxP.set(s.vox); ownP.set(s.own);
-  fcap = fused + STEP; fxP = new Uint8Array(fcap * BN); fxP.set(s.fx);
+  // the pools handed over are used as they are (alloc grows them when a brick is added). Copied into new pools with room to
+  // grow, as before, the worker held the world twice until it next collected garbage: about 75 MB more on a big city, at
+  // the moment loading is closest to an iPhone's limit (CrazyGames app, 2026-11-29)
+  cap = used; voxP = s.vox; ownP = s.own;
+  fcap = fused; fxP = s.fx;
   bodies.length = 1;
   for (let i = 1; i < s.bod.length; i++) { const v = s.bod[i]; bodies.push({ id: i, level: v & 7, kind: v & 8 ? 'rubble' : '', lit: !!(v & 16) }); }
 }

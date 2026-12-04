@@ -1,6 +1,6 @@
 // Auto Destruction: drive a gun car round Crumbletown (Monster Mayhem's town, its destruction and its tuning, used as
 // they are) and wreck waves of rival cars. Scrap from wrecks buys parts in the garage (garage.js, parts.js).
-import './flags.js';   // first: which world this page lays out (New York for the race), before src/world.js reads it
+import { LOW_MEM } from './flags.js';   // first: which world this page lays out (New York for the race), before src/world.js reads it
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -10,11 +10,13 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { WX, WZ, WY, CITY, solid, bodies, ownerAt, idx } from '../../src/world.js';
 import * as world from '../../src/world.js';
 import { look } from '../../src/mesh.js';
-import { hooks, stats, cfg, initSim, stepSim, blast, explode, setFocus, setParticleScale, sparks, dust, stopMeshWorker } from '../../src/sim.js';
+import { hooks, stats, cfg, initSim, stepSim, blast, explode, setFocus, setParticleScale, sparks, dust, stopMeshWorker, meshWorkerNow, gpuReset } from '../../src/sim.js';
+import { glLost } from '../../units/src/voxpart.js';
 import { makeCivilians } from '../../src/civilians.js';
 import { makeMixer } from '../../src/sfx.js';
 import { DEFAULT_TRIMS } from '../../src/sfx-trims.js';
 import { SFX_BANK, SFX_NORM } from '../../src/sfx-bank.js';
+import { usedSets } from './sfxuse.js';
 import { makeFx, WEAPONS } from '../../units/src/fx.js';
 import { Vehicle, newFrame } from './vehicle.js';
 import { makeDriver, clearLine } from './ai.js';
@@ -46,6 +48,8 @@ import { makeGround } from './ground.js';
 import { makeDirt } from './dirt.js';
 import { makeStreaks } from './streaks.js';
 import { makeNet, makeLobby, serverUrl, quickPlay } from './net.js';
+import { startSoak } from './soak.js';
+import { CG, cg, cgOn, midgame, forget as forgetCG } from './cgame.js';
 import { makeLearn } from './learn.js';
 import { nextPart, firstBonus, barHtml } from './goal.js';
 import { makeCoach } from './coach.js';
@@ -60,7 +64,8 @@ const PROPS = { prop: true };
 const canvas = $('view');
 const MOBILE = navigator.maxTouchPoints > 0 && !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 // touch controls and auto-aim: on phones and tablets (or with ?touch=1 in the address)
-let TOUCH = MOBILE || /[?&]touch=1/.test(location.search);
+// (on CrazyGames: their device type, as they ask, and not touch detection)
+let TOUCH = CG ? cg.touchDevice(() => MOBILE || /[?&]touch=1/.test(location.search)) : MOBILE || /[?&]touch=1/.test(location.search);
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !MOBILE, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -120,7 +125,35 @@ const floor = makeGround({ scene, renderer, MAP, mobile: MOBILE });   // the map
 kindFrom(kindAt, 'ground'); kindAt = scene.children.length;
 const backdrop = MAP.backdrop ? makeBackdrop({ scene, map: MAP, mobile: MOBILE, viewH: () => renderer.domElement.height, follow: () => player }) : null;
 kindFrom(kindAt, 'backdrop');
-initSim(scene);
+// Each batch of the town's chunks is drawn once as it is built, to nowhere (every corner lands outside the picture), so its
+// arrays go to the graphics card and are let go at once instead of all waiting for the first frame (src/sim.js initSim;
+// Monster Mayhem's main.js, the same). ?upearly=0 keeps the old way, for comparing.
+const UP_EARLY = !/[?&]upearly=0/.test(location.search);
+const upScene = new THREE.Scene(), upCam = new THREE.OrthographicCamera();
+upScene.matrixWorldAutoUpdate = false;
+upScene.overrideMaterial = new THREE.ShaderMaterial({ vertexShader: 'void main() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }', fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }' });
+function uploadNow(meshes) {
+  const clear = renderer.autoClear; renderer.autoClear = false;
+  const shown = meshes.map((m) => m.visible);   // (a far copy waits hidden until the detail pass shows it: sent all the same)
+  for (const m of meshes) { m.frustumCulled = false; m.visible = true; }
+  upScene.children = meshes;
+  try { renderer.render(upScene, upCam); } catch (e) { /* drawn with the first frame instead */ }
+  upScene.children = [];
+  meshes.forEach((m, i) => { m.frustumCulled = true; m.visible = shown[i]; });
+  renderer.autoClear = clear;
+}
+// On a page short of memory (lowmem.js) the far town starts as its far copy (src/sim.js farSkip): chunks well past the
+// far-detail distance of the step a phone starts on (quality.js, step 3) are built in full only as the car comes near.
+// ?farstart=0 or 1 forces it either way. Not on a held step (?q=), whose distances are not the ones here.
+const FAR_START = (() => {
+  const f = /[?&]farstart=([01])/.exec(location.search);
+  if (f ? f[1] === '0' : !(LOW_MEM && MOBILE)) return null;
+  if (!f && /[?&]q=\d/.test(location.search) && !/[?&]mp=/.test(location.search)) return null;
+  if (!UP_EARLY || !MAP.spawn) return null;
+  const k = MAP.lodK || 1;
+  return { x: MAP.spawn.x, z: MAP.spawn.z, d1: 300 * k, d2: 640 * k, slack: 140 };   // slack: a seat online or on the grid may be a little away
+})();
+initSim(scene, UP_EARLY ? uploadNow : null, LOW_MEM, FAR_START);
 kindAt = scene.children.length;
 const drifts = makeDrift({ scene, camera, mobile: MOBILE, el: $('drift'), soft: MAP.dirtAt ? (x, z) => (MAP.dirtAt(x, z) ? 1 : floor.dirtAt(x, z)) : floor.dirtAt });   // skid marks, tyre smoke, the drift meter (none on dirt, a map's own stretch of it too)
 const dirt = makeDirt({ scene, camera, renderer, floor, MAP, mobile: MOBILE });   // ruts, rooster tails, dust and clods off the wheels
@@ -156,9 +189,13 @@ const bloomPass = composer.passes[2], grade = composer.passes[3];
 composer.addPass(new OutputPass());
 
 // ---- sound: Monster Mayhem's mixer and recorded clips ------------------------------------------------------------
-const audioMix = makeMixer({ camera }); sfxBank(SFX_BANK).then((b) => audioMix.load(b, SFX_NORM));   // (the served build fetches them: sfxfiles.js)
+const audioMix = makeMixer({ camera }); sfxBank(usedSets(SFX_BANK, audioMix)).then((b) => audioMix.load(b, SFX_NORM));   // (only the sets its cues reach, sfxuse.js; the served build fetches them, sfxfiles.js)
 for (const [k, v] of Object.entries(DEFAULT_TRIMS)) audioMix.setTrim(k, v);
 let muted = false, engine = null;
+// quiet: the player's own Sound off, CrazyGames' mute setting (it comes first: cgame.js), or a video ad playing
+let cgMute = CG && cg.muted(), adOn = false;
+const hush = () => muted || cgMute || adOn;
+if (CG) cg.onSettings(() => { cgMute = cg.muted(); sfx.on = !hush(); audioMix.on = !hush(); musicOn(); });
 const sfx = makeSounds(() => audioMix.ctx);
 // the music (music.js): the main theme all through the home zone (home, garage and shop, a mode's start card), and in a
 // round the map's own track where it has one
@@ -170,7 +207,7 @@ let radioOn = radio, radioT = 0;   // (the pick plays a moment after the last ta
 function roundMusic() { return radioOn === 'auto' ? ROUND_TRACK : radioOn; }
 const music = makeMusic(() => audioMix.ctx, roundMusic() ? ['theme', roundMusic()] : ['theme']);
 const HOME_ZONE = { garage: 1, menu: 1, test: 1 }, IN_ROUND = { play: 1, dead: 1 };
-function musicOn() { music.on = !muted && !document.hidden; }
+function musicOn() { music.on = !hush() && !document.hidden; }
 document.addEventListener('visibilitychange', musicOn);
 // browsers only start sound after a tap or key: the first one anywhere starts the theme on the home screen
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => initAudio(), { once: true, capture: true });
@@ -180,8 +217,12 @@ function initAudio() {
   // the player's engine and tyres, and the two nearest rivals' engines, on loops
   engine = { note: makeEngineSound({ sfx }), spin: sfx.loop('mini_spin'), saw: sfx.loop('saw_loop'), hum: sfx.loop('arc_hum'), flame: sfx.loop('flame_loop'), jet: sfx.loop('mini_spin') };
 }
+// names the game's code asks for that the mixer (src/sfx.js CUES) knows by another name: these were silent before
+// (found 2026-12-03 in the launch regression pass). 'rumble' and 'breath' have no cue that fits, so they stay quiet.
+const SOUND_AS = { crash: 'c.crunch', thud: 'c.thud', alarm: 'c.alarm', jet: 'c.jet', zap: 'laser' };
 function sound(name, vol = 1, x, y, z) {
-  audioMix.on = !muted;
+  name = SOUND_AS[name] || name;
+  audioMix.on = !hush();
   const grp = x !== undefined && player && Math.hypot(x - player.x, z - player.z) > 140 ? 'city' : 'me';
   if (grp === 'city' && (name === 'crumble' || name === 'glass' || name === 'creak')) return;
   audioMix.play(name, vol, x, y, z, grp, 0.4);
@@ -199,8 +240,21 @@ fetchClips();   // (the sounds, asked for before the map is built so they come i
 Object.defineProperty(game, 'scrap', { get: () => save.scrap, set: (v) => { save.scrap = v; } });
 let savedT = 0;
 const fakeMon = { x: -9999, y: 0, z: -9999, S: 1, hp: 1e9, maxHp: 1e9, chargeT: 0, hurtT: 0, yaw: 0 };
-const civ = makeCivilians({ scene, camera, mon: fakeMon, game: { get state() { return 'idle'; }, time: 0 }, U: 2.5, R: () => 6, hurt() {}, toast() {}, addXp() {}, PROPS, muted: () => muted, mixer: audioMix, tanks: () => [], rivals: () => [], viewH: () => renderer.domElement.height, cubePx: () => 0 });
+const civ = makeCivilians({ scene, camera, mon: fakeMon, game: { get state() { return 'idle'; }, time: 0 }, U: 2.5, R: () => 6, hurt() {}, toast() {}, addXp() {}, PROPS, muted: () => hush(), mixer: audioMix, tanks: () => [], rivals: () => [], viewH: () => renderer.domElement.height, cubePx: () => 0 });
 const debris = civ.debris;
+// The drawing context lost and given back (a phone short of memory can take it away; Safari's engine did on Empire City
+// and Capital Circuit in a test on Will's Mac, 2026-12-02). The town's chunks, the cars' parts and the parked cars let go of
+// their lists once they are on the graphics card (src/mesh.js, units/src/voxpart.js, src/civilians.js), so they can't just
+// be sent again: they are built again, as Monster Mayhem's main.js gpuBack does. Without this a restored page throws every
+// frame on a list that is gone and stays black.
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); });   // (asks the browser to give it back)
+canvas.addEventListener('webglcontextrestored', () => {
+  gpuReset();   // the town's meshes are asked for again (src/sim.js)
+  glLost();     // the cars' parts are built again when next drawn (units/src/voxpart.js)
+  civ.glLost(); // the parked cars' models and the far copies (src/civilians.js)
+  if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  if (floor.glBack) floor.glBack();   // the ground's ruts, drawn into a texture of their own: cleared (ground.js)
+});
 const cube = (x, y, z, vx, vy, vz, c, s) => debris.spawn(x, y, z, vx, vy, vz, c, s);
 // cars dent, their panels work loose and tear off, and they smoke as they are hurt (crumple.js)
 const crumple = makeCrumple({ scene }); crumple.setChip(cube);
@@ -266,7 +320,7 @@ let splashK = null;
 hooks.explosion = (x, y, z, r) => {
   const base = (splashK ? splashK.splash : 16) * (by && by.rival ? AI.dmg : 1), reach = splashK && splashK.reach ? splashK.reach : r * 2.4 + 4;
   if (!splashK || !splashK.own) for (const c of cars) {
-    if (c.dead) continue;
+    if (c.dead || (splashK && splashK.spare === c)) continue;
     const d = Math.hypot(c.x - x, c.z - z) - c.wide; if (d > reach) continue;
     const k = 1 - Math.max(0, d) / reach;
     damage(c, base * k, mode.friendly && !splashK ? null : by);   // in a friendly mode the map's own blasts (fuel tanks) hurt everyone
@@ -324,11 +378,17 @@ function wreck(c, who) {
     c.unit.kill(p, 6, chip);
     c.blowParts(cube, p, 16);
     sfx.play(c.maxHp > 200 ? 'bigboom' : 'carboom', 1, p.x, p.z); road.wrecked(p.x, p.z);
-    const was = by; by = who || (mode.friendly ? c : null); splashK = { splash: 18, reach: 18 };   // (friendly: the wreck's own blast spares the other cars)
+    // (friendly: the wreck's own blast spares the other cars. A race: it spares the car that wrecked it, which is
+    // usually right behind it, so blowing up the car in front doesn't throw you back: Will, 2026-12-03)
+    const was = by; by = who || (mode.friendly ? c : null); splashK = { splash: 18, reach: 18, spare: mode.softWrecks ? who : null };
     try { boom(p.x, 2.5, p.z, 5.5, 0.6, { maxDebris: 260, fire: true }, BUILDINGS.wreck); } finally { by = was; splashK = null; }
   }
   if (c.dummy) { c.respawnT = 2.6; if (who === player) toast('Target wrecked', 'Another one is on its way'); return; }   // no scrap for these
   if (c === player && game.state === 'test') { game.testEnd = Math.min(game.testEnd ?? 9, 1.8); toast('Wrecked!', 'Back to the garage'); return; }
+  // The round is over (the results are up, or on their way): a wreck now changes nothing. The player's car wrecked by a
+  // fire still burning after "Time!" used to put the game back to 'dead', then 'play', so the results card never came
+  // and the round went on for ever in an emptying arena (found on Meltdown Steelworks, 2026-12-04).
+  if (game.state === 'over' && (c === player || who === player)) { if (c === player) sfx.play('wrecked', 1); mode.wrecked(c, who); return; }
   if (c === player) {
     game.deaths++; keepSave(save);
     const r = mode.playerDown();
@@ -494,6 +554,7 @@ function bump(a, b) {
   }
   if (best <= 0) return;
   const d = Math.hypot(bx - ax, bz - az) || 1; _n.x = (bx - ax) / d; _n.z = (bz - az) / d;
+  if (mode.softWrecks && a.dead !== b.dead) { if (a.dead) plow(b, a, -_n.x, -_n.z, best, (ax + bx) / 2, (az + bz) / 2); else plow(a, b, _n.x, _n.z, best, (ax + bx) / 2, (az + bz) / 2); return; }
   const ma = a.dead ? 2.2 : a.spec.mass, mb = b.dead ? 2.2 : b.spec.mass, ia = 1 / ma, ib = 1 / mb;
   a.x -= _n.x * best * ia / (ia + ib); a.z -= _n.z * best * ia / (ia + ib); b.x += _n.x * best * ib / (ia + ib); b.z += _n.z * best * ib / (ia + ib);
   const vrel = (b.vx - a.vx) * _n.x + (b.vz - a.vz) * _n.z;
@@ -505,7 +566,7 @@ function bump(a, b) {
   const hitSp = -vrel; if (hitSp < 10) { road.meet(a, b, hitSp, (ax + bx) / 2, (az + bz) / 2); return; }   // a knock
   // the one driving into the other is the rammer; its plow takes less
   const ta = a.vx * _n.x + a.vz * _n.z, tb = -(b.vx * _n.x + b.vz * _n.z), ram = ta >= tb ? a : b, hit = ram === a ? b : a;
-  const cp = new THREE.Vector3((ax + bx) / 2, 2.6, (az + bz) / 2), dmg = hitSp * CRASH.carHurt * ram.spec.ram;
+  const cp = new THREE.Vector3((ax + bx) / 2, 2.6, (az + bz) / 2), dmg = Math.min(CRASH.maxHit, hitSp * CRASH.carHurt * ram.spec.ram);
   const was = by; by = ram;
   try { damage(hit, dmg * (ram.rival && hit === player ? AI.ram : 1), ram); damage(ram, dmg * CRASH.ramShare * (ram.spec.guard ?? 1), hit); } finally { by = was; }
   hit.unit.hit(cp, clamp(0.8 + hitSp * 0.03, 0.8, 3.2), chip, 6);
@@ -515,6 +576,34 @@ function bump(a, b) {
   sfx.play(hitSp > 38 ? 'crunch_heavy' : 'crunch', clamp(hitSp / 45, 0.35, 1.2), cp.x, cp.z, { gap: 0.1 });
   road.meet(a, b, hitSp, cp.x, cp.z);
   if (a === player || b === player) game.shake = Math.min(1.4, game.shake + hitSp / 80);
+}
+// A car meeting a wreck in a race (bump, the mode's softWrecks; Will, 2026-12-03: "destroyed cars shouldn't block you.
+// I'll often blow up the car in front of me and then get stuck, especially on smaller more narrow tracks. I think it
+// should be hittable and make a small debris cloud"). The wreck is shoved clear (the car is never pushed back by it),
+// forwards and off the car's line, with a puff of dust and a few bits off it, and the car loses a little of its pace.
+const PLOW = {
+  keep: 0.9,     // the car keeps at least this share of its speed (a hard hit; a gentle one keeps more)
+  side: 0.5,     // the wreck is shoved off to the side by this share of the closing speed ...
+  spin: 3,       // ... and spun (radians a second)
+  gap: 0.5,      // seconds before the same wreck slows a car or puffs again
+};
+const _pc = new THREE.Vector3();
+function plow(car, w, nx, nz, over, x, z) {
+  w.x += nx * over; w.z += nz * over;
+  const vn = (car.vx - w.vx) * nx + (car.vz - w.vz) * nz;   // how fast the car closes on it
+  if (vn <= 0) return;
+  const s = Math.sin(car.yaw), c = Math.cos(car.yaw), side = (w.x - car.x) * c - (w.z - car.z) * s >= 0 ? 1 : -1;   // (which side of the car's line it is on: + left)
+  w.vx += nx * vn * 1.1 + c * side * vn * PLOW.side; w.vz += nz * vn * 1.1 - s * side * vn * PLOW.side;
+  w.yawRate += side * PLOW.spin;
+  if (w.plowT > game.time) return;
+  w.plowT = game.time + PLOW.gap;
+  if (!car.remote) { const k = 1 - (1 - PLOW.keep) * clamp(vn / 60, 0.3, 1); car.vx *= k; car.vz *= k; }
+  dust(x, 1.5, z, Math.round(6 + vn * 0.15), 3.5, 0.32, 0.3, 0.28);
+  sparks(x, 2, z, Math.round(4 + vn * 0.1), 1, 0.7, 0.3, 18);
+  if (!w.sunk) w.unit.hit(_pc.set(x, 2.2, z), clamp(0.6 + vn * 0.02, 0.6, 1.8), chip, 8);
+  sfx.play('crunch', clamp(vn / 50, 0.3, 0.9), x, z, { gap: 0.1 });
+  road.meet(car, w, Math.min(vn, 9), x, z);
+  if (car === player) game.shake = Math.min(1.2, game.shake + 0.15);
 }
 // what driving into the town feels like
 const crashHooks = {
@@ -890,7 +979,19 @@ function over(title, lines = [], scrap = 0, more = null, sheet = null) {
   game.scrap += bonus; save.played = true; keepSave(save); coach.reset();
   $('dead').hidden = true;
   const run = showResults(title, lines, scrap, sheet || {}, bonus);
-  setTimeout(() => { if (game.state === 'over') { $('over').hidden = false; $('banner').classList.remove('on'); run(); if (document.exitPointerLock) document.exitPointerLock(); } }, 1600);
+  setTimeout(() => {
+    if (game.state !== 'over') return;
+    $('over').hidden = false; $('banner').classList.remove('on'); run(); if (document.exitPointerLock) document.exitPointerLock();
+    // CrazyGames: a moment of joy on a win, and a midgame video ad as the round ends (never during play or on a menu
+    // button; the SDK keeps them 3 minutes apart and skips the rest). The game and its sound stop while one plays.
+    if (CG) {
+      if (/win|standing|new best/i.test(title)) cg.happy();
+      midgame({
+        pause() { adOn = true; stopInput(); const c = audioMix.ctx; if (c && c.suspend) c.suspend().catch(() => {}); sfx.on = false; musicOn(); },
+        resume() { adOn = false; const c = audioMix.ctx; if (c && c.resume) c.resume().catch(() => {}); sfx.on = !hush(); musicOn(); },
+      });
+    }
+  }, 1600);
 }
 function overGo() {
   const m = overMore; if (!m || game.state !== 'over' || $('over').hidden) return;
@@ -1309,9 +1410,17 @@ function playAgain() { if (net) net.bye(); goOnline(MAP.id); }
   const box = $('home-cards');
   $('home-play').hidden = !CAN_ONLINE;
   for (const b of $('home-play').querySelectorAll('button')) b.addEventListener('click', () => { sfx.play('ui_open', 0.5); setPlay(b.dataset.p); });
-  // playtesting: own every car, weapon and part (kept in the save, so it holds for solo and online)
+  // playtesting: own every car, weapon and part (kept in the save, so it holds for solo and online). Only for playtesters
+  // since launch prep (2026-12-03: it was on every player's home screen, which skipped all the progression): ?playtest=1
+  // once turns it on in that browser, ?playtest=0 off. Never in the CrazyGames build.
+  const PLAYTEST = (() => {
+    if (CG) return false;
+    const m = /[?&]playtest=([01])/.exec(location.search);
+    try { if (m) localStorage.setItem('ad-playtest', m[1]); return localStorage.getItem('ad-playtest') === '1'; } catch (e) { return !!m && m[1] === '1'; }
+  })();
+  $('home-unlock').hidden = !PLAYTEST;
   $('home-unlock').addEventListener('click', () => {
-    if (!game.home) return;
+    if (!game.home || !PLAYTEST) return;
     for (const slot of Object.keys(PARTS)) save.owned[slot] = Object.keys(PARTS[slot]);
     keepSave(save); sfx.play('ui_coin', 0.7); toast('Everything unlocked', 'Every car and part is yours in the garage'); drawHome();
   });
@@ -1541,7 +1650,8 @@ function startGame(auto) {
   for (const k in did) did[k] = false; coach.reset();
   // phones and tablets: the whole screen for the round, where the browser allows it (a tap on Start counts as asking)
   const root = document.documentElement;
-  if (MOBILE && root.requestFullscreen && !document.fullscreenElement) { try { root.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch (err) { /* not allowed here */ } }
+  if (!CG && MOBILE && root.requestFullscreen && !document.fullscreenElement) {   // (CrazyGames: their page does full screen, and asks games not to)
+  try { root.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch (err) { /* not allowed here */ } }
   sfx.play('start', 0.9); setTimeout(() => sfx.play('ui_go', 0.8), 350);
   lockMouse(auto);
   mode.start();
@@ -1560,7 +1670,7 @@ addEventListener('keydown', (e) => {
   if (game.paused) { if ((e.code === 'Escape' || e.code === 'KeyP') && performance.now() - game.pausedAt > 350) pauseOff(); return; }
   if ((e.code === 'Escape' || e.code === 'KeyP') && (game.state === 'play' || game.state === 'dead')) { pauseOn(); return; }
   keys[e.code] = true; initAudio();
-  if (e.code === 'KeyM') { muted = !muted; sfx.on = !muted; musicOn(); }
+  if (e.code === 'KeyM') { muted = !muted; sfx.on = !hush(); musicOn(); }
   // the gadget is E (or Q) since 2026-11-25; Shift drifts with Space, so the left hand drifts without leaving W A S D
   if ((e.code === 'KeyE' || e.code === 'KeyQ') && !e.repeat && (game.state === 'play' || game.state === 'test') && player) gadget(player);
   if (e.code === 'KeyG' && game.home) openGarage('home');
@@ -1610,13 +1720,15 @@ $('pause-learn').addEventListener('click', () => learn.show());
   // (the map and the difficulty are picked on the stage select before the map loads: showStages. The card says which.)
 }
 let lobby = null;
-$('over-go').addEventListener('click', () => { if (net && net.quick) playAgain(); else if (net) { net.bye(); leavePage(); location.href = net.lobby(); } else chooseMap(MAP.id); });
+// (alone, Again loads the map afresh and lands on its card, as the round menu's Restart does: without the note it came
+// up on the home screen, since a map on the card no longer keeps ?map= in the address. Found 2026-12-03, regress.cjs)
+$('over-go').addEventListener('click', () => { if (net && net.quick) playAgain(); else if (net) { net.bye(); leavePage(); location.href = net.lobby(); } else { try { sessionStorage.setItem(BRIEF, 'solo'); } catch (e) { /* home */ } chooseMap(MAP.id); } });
 $('over-more').addEventListener('click', overGo);
 $('over-maps').addEventListener('click', () => { if (net) toHome(); else { game.ended = true; showHome(); } });
 $('pause-b').addEventListener('click', pauseOn);
 $('pause-go').addEventListener('click', pauseOff);
 $('pause-again').addEventListener('click', () => { pauseOff(); try { sessionStorage.setItem(BRIEF, 'solo'); } catch (e) { /* home */ } chooseMap(MAP.id); });
-$('pause-sound').addEventListener('click', () => { muted = !muted; sfx.on = !muted; audioMix.on = !muted; musicOn(); drawPause(); });
+$('pause-sound').addEventListener('click', () => { muted = !muted; sfx.on = !hush(); audioMix.on = !hush(); musicOn(); drawPause(); });
 $('pause-auto').addEventListener('click', () => { autoFire = !autoFire; try { localStorage.setItem(AUTOFIRE, autoFire ? '1' : '0'); } catch (e) { /* this visit only */ } drawPause(); });
 $('pause-radio').addEventListener('click', () => {
   radio = RADIO[(RADIO.indexOf(radio) + 1) % RADIO.length];
@@ -1901,7 +2013,9 @@ const lookObjs = scene.children.slice(lookFrom); kindFrom(lookFrom, 'map look');
 // how the game runs on this device, for the server's /host page (report.js; ?perf=1 shows it on screen too)
 // on the way out (leave.js): the meshing worker and its copy of the world, both drawing contexts and the sound go first
 onLeave(() => {
+  if (CG) { cg.gameplay(false); cg.loading(true); forgetCG(); }   // (the next map loads in the same frame on CrazyGames; cgame.js forget)
   stopMeshWorker();
+  world.freeWorld();   // the world's pools given back now, not when the browser next tidies up (src/world.js)
   art.dispose();
   renderer.dispose(); renderer.forceContextLoss();
   if (audioMix.ctx && audioMix.ctx.close) audioMix.ctx.close().catch(() => {});
@@ -1914,7 +2028,10 @@ function frame(now) {
   if (innerWidth !== sizeW || innerHeight !== sizeH) resize();
   music.play(HOME_ZONE[game.state] ? 'theme' : IN_ROUND[game.state] ? roundMusic() : null);
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  // CrazyGames: a round being played or not (menus, results, garage, pause, an ad), told when it changes (cgame.js)
+  if (CG) cg.gameplay((game.state === 'play' || game.state === 'dead') && !game.paused && !adOn);
   if (window.__hold) return;   // tests step the game by hand (window.__derby.step)
+  if (adOn) return;            // a video ad over the game: everything waits for it
   const a = performance.now();
   step(dt);
   const b = performance.now();
@@ -1996,7 +2113,7 @@ function step(dt) {
   if (game.banner > 0 && (game.banner -= dt) <= 0) $('banner').classList.remove('on');
   // the engines and the tyres
   if (engine && player) {
-    const sp = Math.abs(player.fwd), on = !muted && (live || test || game.state === 'garage') && !player.dead, k = clamp(sp / player.spec.top, 0, 1.4);
+    const sp = Math.abs(player.fwd), on = !hush() && (live || test || game.state === 'garage') && !player.dead, k = clamp(sp / player.spec.top, 0, 1.4);
     sfx.listen(player.x, player.z, cam.yaw);
     const rev = game.revT > 0 ? Math.sin(Math.min(1, game.revT / 1.4) * Math.PI) : 0;   // an engine tried in the garage: a rev
     const E = PARTS.engine[player.load.engine] || {};
@@ -2010,7 +2127,7 @@ function step(dt) {
     engine.hum.set(on && arcG ? (arcG.t <= 0 ? 0.35 : 0.12) : 0, arcG && arcG.t <= 0 ? 1 : 0.8, player.x, player.z);
     // a flamethrower going: the player's, or else the nearest one
     const fl = player.flameT > 0 && !player.dead ? player : cars.filter((c) => c.flameT > 0 && !c.dead).sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z))[0];
-    engine.flame.set(!muted && fl ? (fl === player ? 0.8 : 0.6) : 0, fl === player ? 0.86 : 0.8, fl ? fl.x : player.x, fl ? fl.z : player.z);
+    engine.flame.set(!hush() && fl ? (fl === player ? 0.8 : 0.6) : 0, fl === player ? 0.86 : 0.8, fl ? fl.x : player.x, fl ? fl.z : player.z);
     engine.note.step(dt, player, near, on, rev);   // the engines' note, through the gears (enginesound.js)
   }
   document.body.classList.toggle('in-garage', game.state === 'garage');
@@ -2024,7 +2141,19 @@ spawnPlayer();
 followSun(player.x, player.z);
 // the loading screen (page.html) goes once a frame is drawn; the sounds were asked for at the top and play as they arrive
 music.fetchMusic();
+// On a page short of memory (lowmem.js) the meshing worker is not started: it needs its own copy of the world, and in the
+// iPhone Simulator Empire City held 443 MB in play without it against 485 with it, loaded in 14 s against 18, and its
+// first seconds ran smoother (2026-12-04). Changed chunks are meshed here instead, inside flushChunks' time budget.
+// ?mw=1 starts it anyway, after the build's peak as before.
+if (LOW_MEM && /[?&]mw=1/.test(location.search)) setTimeout(meshWorkerNow, 1500);
 if (window.__adLoad) window.__adLoad.built(() => sfxCount); else { const l = $('loading'); if (l) l.hidden = true; }
+if (CG) {
+  cg.loading(false);
+  // no page scroll from the wheel (the arrows and Space are stopped in the keydown handler), and the sound picked up
+  // again on a tap if the browser put it to sleep (CrazyGames' mobile checklist)
+  addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
+  addEventListener('pointerup', () => { const c = audioMix.ctx; if (c && c.state === 'suspended' && !adOn && !game.paused) c.resume().catch(() => {}); });
+}
 // online: the map is built, so this page is ready for the round (it starts by itself: net.js)
 if (net) net.ready_();
 // the home screen first; a mode's card instead when one was just picked, in an online round, or on a link into a room
@@ -2038,4 +2167,6 @@ if (net) net.ready_();
   else if (!save.played && MAP.mode === 'brawl') firstVisit(); else showHome();
 }
 requestAnimationFrame((t) => { last = t; frame(t); });
+// hands-free play for device tests (?soak=1: soak.js)
+startSoak({ game, mode, player: () => player, MAP, chooseMap, pauseOff, brief: () => { try { sessionStorage.setItem(BRIEF, 'solo'); } catch (e) { /* home */ } } });
 window.__derby = { art, STARTER, net, specials, crumple, cube, room, gcam, garageLight, startTest, endTest, tryPart: (s, k) => onTry(s, k), dummies, renderer, mapLook, touch, aim: () => ({ lock: aimLock, sticky: cam.sticky, TOUCH, picked }), useTouch, step, render: () => { placeSky(); quality.draw(); }, quality, cars, game, player: () => player, fx, civ, blast, explode, world, stats, camera, keys, mouse, cam, MAP, mode, chooseMap, api, extras, damage, save, garage, openGarage, leaveGarage, startGame, firstVisit, shopFor, nextPart, pauseOn, pauseOff, toHome, setPlay, sfx, music, audioMix, mines, gadget, spawnPlayer, addCar, pickups, hazards, backdrop, keep, road, engine: () => engine };

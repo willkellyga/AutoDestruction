@@ -5,7 +5,7 @@
 // It serves the game's folder, derby/dist/web (or $GAME_DIR), that derby/build.mjs writes: index.html at /, and the sounds
 // in sfx/. How the browser keeps them:
 //   index.html   no-cache with an ETag: the browser asks every time, and gets "not modified" until a new build lands
-//   sfx/*        named after their content (crunch-3f9a1c02be.mp3), so a name never changes what it holds: kept a year,
+//   sfx/*, stages/*   named after their content (crunch-3f9a1c02be.mp3), so a name never changes what it holds: kept a year,
 //                immutable, never asked about again; a changed sound is a new name the new page asks for
 // Each file that gets smaller is sent zipped, Brotli for browsers that take it and gzip for the rest, from the copies the
 // build made beside it (index.html.br, index.html.gz: derby/build.mjs). Nothing is compressed here: Monster Mayhem's
@@ -25,7 +25,7 @@ import { makeCrumbs } from './crumbs.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIR = process.env.GAME_DIR ? path.resolve(process.env.GAME_DIR) : path.join(here, '../dist/web');
 const PORT = +process.env.PORT || 8080;
-const TYPES = { '.html': 'text/html; charset=utf-8', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.webp': 'image/webp' };
 const SQUEEZE = new Set(['.html', '.wav']);
 
 // the folder, read again when a new build lands (index.html's time changes): every file in memory with the zipped
@@ -43,8 +43,10 @@ function files() {
     const at = fs.statSync(path.join(DIR, 'index.html')).mtimeMs;
     if (at !== site.at) {
       const m = new Map([['/', load('index.html')]]); m.set('/index.html', m.get('/'));
-      let sfx = []; try { sfx = fs.readdirSync(path.join(DIR, 'sfx')); } catch (e) { /* a build with no sounds */ }
-      for (const n of sfx) if (/^[\w.-]+$/.test(n) && !/\.(br|gz)$/.test(n)) m.set('/sfx/' + n, load('sfx/' + n));
+      for (const dir of ['sfx', 'stages']) {   // (the sounds, and the stage select's pictures)
+        let names = []; try { names = fs.readdirSync(path.join(DIR, dir)); } catch (e) { /* a build without them */ }
+        for (const n of names) if (/^[\w.-]+$/.test(n) && !/\.(br|gz)$/.test(n)) m.set('/' + dir + '/' + n, load(dir + '/' + n));
+      }
       site = { at, files: m };
     }
   } catch (e) { return null; }

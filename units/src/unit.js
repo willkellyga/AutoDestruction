@@ -45,7 +45,18 @@ export class Unit {
       for (let i = 0; i < CH; i++) { const target = p[i] === undefined ? (i === 6 ? 1 : 0) : p[i]; o[i] = f[i] + (target - f[i]) * w; }
       b.rotation.set(r.rot[0] + o[0], r.rot[1] + o[1], r.rot[2] + o[2]); b.position.set(r.pos[0] + o[3], r.pos[1] + o[4], r.pos[2] + o[5]); b.scale.setScalar(Math.max(o[6], 0.0001));
     }
-    for (const p of this.parts) if (p.dirty || p.more) { p.build(this.mats, p.bone); p.dirty = false; }   // `more`: a big part's rebuild is spread over frames (voxpart.js buildSlabs)
+    if (!this.far) for (const p of this.parts) if (p.dirty || p.more || p.stale) { p.build(this.mats, p.bone); p.dirty = false; }   // `more`: a big part's rebuild is spread over frames (voxpart.js buildSlabs)
+  }
+  // Far off (army.js): the parts' own meshes are left out of every view (no camera layer) and `farCopy` (farcopy.js,
+  // the whole unit in one mesh) is drawn instead. Their rebuilds wait until they are drawn again.
+  setFar(on) {
+    if (on === !!this.far) return;
+    this.far = on;
+    if (!on) for (const p of this.parts) if (p.dirty || p.more || p.stale) { p.build(this.mats, p.bone); p.dirty = false; }
+    const keep = this.farCopy ? this.farCopy.keep : null;
+    if (on) for (const p of this.parts) if (!keep || !keep.has(p)) p.shed();   // lists never drawn are let go (voxpart.js)
+    for (const p of this.parts) for (const m of p.meshes) if (m) { const k = keep && keep.has(p); m.layers.mask = on && !k ? 0 : 1; if (k && !on) m.visible = p.count > 0; }
+    if (this.farCopy && this.farCopy.mesh) this.farCopy.mesh.visible = on;
   }
   get finished() { return !this.clip.loop && this.t >= this.clip.dur; }
 
@@ -103,7 +114,7 @@ export class Unit {
   unload() { for (const p of this.parts) p.unload(); this.unloaded = true; this.loading = false; }
   reload() { if (!this.unloaded) return; for (const p of this.parts) p.reload(); this.unloaded = false; this.loading = true; }
   get busy() { for (const p of this.parts) if (p.dirty || p.more) return true; return false; }
-  dispose() { for (const p of this.parts) for (const m of p.meshes) if (m) m.geometry.dispose(); this.root.removeFromParent(); }
+  dispose() { for (const p of this.parts) { p.free(); for (const m of p.meshes) if (m) m.geometry.dispose(); } if (this.farCopy) this.farCopy.dispose(); this.root.removeFromParent(); }
 }
 const ZERO = [0, 0, 0, 0, 0, 0, 1];
 function blankPose(order) { const o = {}; for (const n of order) o[n] = blank(); return o; }

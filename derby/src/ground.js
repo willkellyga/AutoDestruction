@@ -440,6 +440,14 @@ export function makeGround({ scene, renderer, MAP, mobile }) {
   function put(o, x, z, u, v, a, b, c, d) { pos[o * 3] = x; pos[o * 3 + 1] = 0; pos[o * 3 + 2] = z; uvk[o * 2] = u; uvk[o * 2 + 1] = v; kk[o * 4] = a; kk[o * 4 + 1] = b; kk[o * 4 + 2] = c; kk[o * 4 + 3] = d; }
   return {
     mesh, dirt: soft, hard, wet: opt.wet, dirtAt, hardAt, wetAt, colourAt,
+    // the drawing context lost and given back (main.js): a render target's picture is gone with it, and what is left in its
+    // place is whatever the card had (rainbow stripes over the road in Safari's engine), so the ruts start again from clean
+    glBack() {
+      if (!rt) return;
+      const vis = [fader.visible, stamps.visible, copier.visible]; fader.visible = stamps.visible = copier.visible = false;
+      into(rt, true);
+      [fader.visible, stamps.visible, copier.visible] = vis;
+    },
     // a piece of track: from edge A (its two ends, left and right) to edge B, v0 and v1 how far along the track each is
     // (voxels, for the lugs), with the depth, berm and wetness it adds (on hard ground: rubber, nothing, and mud). The
     // edges already take in the berm (u +-1.45).

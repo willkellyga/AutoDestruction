@@ -156,8 +156,10 @@ export function makeSurvival(G) {
     for (const f of fallen) list.push({ name: f.name, car: f.car, t: f.t });
     if (G.player) list.push({ name: 'You', car: carName(G.player), me: true, t: top ? Infinity : clock });
     list.sort((a, b) => b.t - a.t || (a.me ? -1 : b.me ? 1 : 0));
+    // (one car still running, with the player down: that one is the last car standing, so it is 1st)
+    const ups = list.filter((r) => r.up).length;
     return list.map((r) => ({
-      pos: r.up ? '–' : list.filter((o) => o.t > r.t + 0.05).length + 1, name: r.name, me: !!r.me, car: r.car,
+      pos: r.up ? (ups === 1 ? 1 : '–') : list.filter((o) => o.t > r.t + 0.05).length + 1, name: r.name, me: !!r.me, car: r.car,
       value: r.me ? clockText(clock) : r.up ? 'Still driving' : clockText(r.t), out: !!r.up,
     }));
   }

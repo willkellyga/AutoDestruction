@@ -29,7 +29,18 @@ function grow() {
   const a = new Uint8Array(cap * 16), c = new Uint8Array(cap * 16), f = new Uint8Array(cap);
   a.set(PA); c.set(PC); f.set(FLIP); PA = a; PC = c; FLIP = f;
 }
-function dropArray() { this.array = null; }
+// Once a chunk's arrays are on the graphics card the page lets go of them. Letting go of the reference alone leaves the
+// memory to the garbage collector, which can be late: a city sends about a gigabyte of these in its first half minute,
+// and on a phone in the CrazyGames app (a web view that shares its memory with their page) that pile was enough for iOS
+// to stop the game (Will's iPhone 16 Pro, Battle Online, 2026-11-29). So the array's memory is handed back at once,
+// by moving it into an empty buffer (ArrayBuffer.transfer(0)), when the array is the whole of its buffer (packQuads makes
+// each one its own). Browsers without transfer() just drop the reference, as before.
+export function freeArray(a) {
+  const b = a && a.buffer;
+  if (!b || typeof b.transfer !== 'function' || b.detached || a.byteOffset !== 0 || a.byteLength !== b.byteLength) return false;
+  try { b.transfer(0); return true; } catch (e) { return false; }
+}
+function dropArray() { const a = this.array; this.array = null; freeArray(a); }
 // what hides a face and casts corner shade: everything except see-through rebar
 function occ(x, y, z) {
   if (x < 0 || y < 0 || z < 0 || x >= WX || y >= WY || z >= WZ) return 0;

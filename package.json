@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node derby/build.mjs",
     "start": "node derby/server/server.mjs",
-    "test": "node derby/server/test.mjs"
+    "test": "node --no-warnings derby/tools/balance.mjs --quiet && node derby/server/test.mjs"
   },
   "keywords": [],
   "author": "",

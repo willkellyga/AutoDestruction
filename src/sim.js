@@ -3,8 +3,9 @@
 import * as THREE from 'three';
 import { cubeGeo, cubeMat, cubeMesh } from '../units/src/cube3.js';
 import { WX, WY, WZ, NCX, NCZ, SX, SXZ, XM, ZS, ZM, YS, NV, voxAt, brickEmpty, ownerAt, sootAt, burnAt, setVox, setCell, setGone, setSoot, setBurn, eachVoxel, idx, solid, bodies, rubbleBody, M, MAT_R, MAT_G, MAT_B, SOFT, CARRY, HARD, TOUGH, SHAPE, FLAM, BURN, CHARP, PANE, jitter, CITY, MAP_KEY, wlog, takeWrites, storeCopy } from './world.js';
-import { meshChunk, meshRegionCoarse, makeChunkMaterial, makeChunkDepthMaterial, meshOpts, geoFromPack, chunkPack } from './mesh.js';
+import { meshChunk, meshRegionCoarse, makeChunkMaterial, makeChunkDepthMaterial, meshOpts, geoFromPack, chunkPack, freeArray } from './mesh.js';
 import MESH_WORKER_SRC from '../dist/mesh-worker.wtxt';
+import { crumb } from './crumb.js';
 
 export const hooks = { destroyed() {}, bodyDown() {}, shake() {}, sound() {}, scorch() {}, impact() {}, explosion() {} };
 export const stats = { destroyed: 0, active: 0, asleep: 0, particles: 0, burning: 0, quads: 0, rubble: 0 };
@@ -75,11 +76,13 @@ function placeChunk(k, geo) {
 // If the worker cannot start or fails, everything is meshed here as before. ?mw=0 turns it off, for comparing.
 let mw = null, mwJobs = [], chunksOut = 0, regsOut = 0;   // jobs sent (or about to be) and not back yet
 const mwBack = [], chunkAsked = new Uint8Array(NCX * NCZ);
-// How many jobs may be out at once. Near chunks come first: a bite should show at once, and the worker takes jobs in the
-// order they were sent, so only two far regions (the slow jobs) may be ahead of a chunk. While no chunk is waiting, as on
-// the menu, far regions get the whole worker, so the far city is ready by the time the round starts.
-const CHUNKS_OUT = 10, REGS_OUT = 2, REGS_IDLE = 8;
+// How many jobs may be out at once. Near chunks come first: a bite should show at once. The worker does a waiting chunk
+// before any region (mesh-worker.js), so a chunk waits behind one region at most, and six regions may be out while chunks
+// are (it was two, and on a phone the far city fell behind wrecked buildings: 60 to 140 far copies waiting, their chunks
+// drawn in full meanwhile; a region is under a millisecond's work there). With no chunk waiting, as on the menu, eight.
+const CHUNKS_OUT = 10, REGS_OUT = 6, REGS_IDLE = 8;
 function startMeshWorker() {
+  mwStarted = true;
   try {
     if (typeof Worker === 'undefined' || typeof location !== 'undefined' && /[?&]mw=0/.test(location.search)) return;
     const url = URL.createObjectURL(new Blob([MESH_WORKER_SRC], { type: 'text/javascript' }));
@@ -92,6 +95,10 @@ function startMeshWorker() {
     stats.worker = true;
   } catch (e) { meshWorkerFailed(e && e.message); }
 }
+// the worker started late (initSim's lateWorker): on a page short of memory (cg.js lowMem) its copy of the world, and its own
+// start, came on top of the city build's peak; until it starts, changed chunks are meshed here, as with ?mw=0
+let mwStarted = false;
+export function meshWorkerNow() { if (mwStarted || !scene) return; mwStarted = true; startMeshWorker(); }
 // the page is being left (main.js leavePage): stop the worker and its copy of the world
 export function stopMeshWorker() { if (mw) { try { mw.terminate(); } catch (e) { /* gone */ } mw = null; wlog.on = false; } }
 function meshWorkerFailed(why) {
@@ -243,6 +250,14 @@ const regFar = (r) => {
   const ex = x - eyeX, ez = z - eyeZ; return Math.min(d / (eyeA * eyeA), (ex * ex + ez * ez) / (eyeB * eyeB));
 };
 let LOD1 = Infinity, LOD2 = Infinity, lodX = -1e9, lodZ = -1e9;
+// Is a point past the half-detail distance (regFar's rule, for a point)? A falling piece out there is drawn in cubes of
+// two, like the city round it. `k` below 1 gives a piece already drawn that way a little slack before it comes back.
+const FAR_SECS = !(typeof location !== 'undefined' && /[?&]farsec=0/.test(location.search));   // ?farsec=0: falling pieces always in full
+function farPoint(x, z, k = 1) {
+  if (LOD1 === Infinity || !FAR_SECS) return false;
+  const dx = x - focusX, dz = z - focusZ, d = dx * dx + dz * dz, ex = x - eyeX, ez = z - eyeZ;
+  return (eyeOn ? Math.min(d / (eyeA * eyeA), (ex * ex + ez * ez) / (eyeB * eyeB)) : d) > LOD1 * LOD1 * k;
+}
 export function setLod(d1, d2) { if (d1 === LOD1 && d2 === LOD2) return; LOD1 = d1; LOD2 = d2; lodX = -1e9; }
 // Is this chunk's full copy standing in for a far copy? It lies past the first far-detail distance, where a far copy is
 // wanted, and is drawn in full because that copy is not built or not up to date yet (fresh() above). For the reports' count.
@@ -1061,7 +1076,7 @@ function slam(x, z, k) {
 // ---- falling sections ----------------------------------------------------
 // free: tumbles as in the demo. hinge: pivots over its base edge like a felled tree. drop: comes straight down, floor onto floor.
 const sections = [];
-let boxGeo, secMat;
+let boxGeo, secMat, farBuilds = 0;
 class Section {
   constructor(cells, n, hit, mode, lvl, hx, hz) {
     this.n = n; this.alive = n; this.n0 = n; this.mode = mode; this.lvl = lvl; this.gen = 0;
@@ -1181,7 +1196,7 @@ class Section {
     dust(this.pos.x, Math.max(1, this.pos.y), this.pos.z, 6, Math.max(6, Math.min(ex, ez) * 0.5));
     if (this.nHot > 8) sparks(this.pos.x, Math.max(1, this.pos.y), this.pos.z, Math.min(40, 8 + (this.nHot >> 3)), 1, 0.6, 0.2, 20);
     hooks.sound('crumble', 0.8, this.pos.x, this.pos.y, this.pos.z);
-    scene.remove(this.mesh); this.mesh.dispose();
+    this.remove();
   }
   update(dt) {
     this.age += dt;
@@ -1261,7 +1276,7 @@ class Section {
       // a toppling piece grinds its heel into the ground and into its own stump, as it always did
       if (Math.random() < dieP || (hinge && (hit === 1 || hit === 4))) {
         contacts++;
-        this.live[k] = 0; this.alive--; this.mesh.setMatrixAt(k, ZERO);
+        this.live[k] = 0; this.alive--; this.mesh.setMatrixAt(k, ZERO); if (this.blk) this.farLose(k);
         if (Math.random() < this.pd) {
           const rx = wx - pvx, ry = wy - pvy, rz = wz - pvz;
           const vx = this.vel.x + wy0 * rz - wz0 * ry, vy = this.vel.y + wz0 * rx - wx0 * rz, vz = this.vel.z + wx0 * ry - wy0 * rx;
@@ -1342,7 +1357,7 @@ class Section {
       if (this.leaning) this.lean += dt;
       if (this.lean > 0.6) { if (this.gen < 2 && this.alive > 260 && sections.length < 27) this.split(1); else this.shatter(); return false; }
     }
-    this.mesh.position.copy(this.pos); this.mesh.quaternion.copy(this.q);
+    this.mesh.position.copy(this.pos); this.mesh.quaternion.copy(this.q); this.lod();
     if (!hinge && !drop && this.stuck > 0.45 && this.onTop > 0.3 && this.alive > 500) {
       // a big piece that has come to rest on what is left of its own building does not sit there: it goes down through it, floor on floor
       this.mode = 'drop'; this.vel.set(0, -6, 0); this.w.multiplyScalar(0.1); this.stuck = 0;
@@ -1352,6 +1367,48 @@ class Section {
     if (this.alive < Math.max(8, this.n0 * 0.06) || done || this.age > 9) { this.shatter(); return false; }
     return true;
   }
+  // ---- the far copy (phones, 2026-11-25): past the half-detail distance a falling piece is drawn with its voxels merged
+  // two by two by two, one cube of twice the size for each block of eight that holds at least two of them: a quarter of the
+  // cubes or fewer, as the far city round it is. Made the first time it is wanted (two a step at most); a voxel the piece
+  // loses on the way down takes its block with it once the block is down to one.
+  lod() {
+    let far = farPoint(this.pos.x, this.pos.z, this.farOn ? 0.81 : 1);
+    if (far && !this.farMesh) { if (farBuilds > 0) { farBuilds--; this.makeFar(); } else far = false; }
+    if (this.farMesh) {
+      const m = this.farMesh; m.visible = far;
+      if (far) { m.position.copy(this.pos); m.quaternion.copy(this.q); if (this.farDirty) { m.instanceMatrix.needsUpdate = true; this.farDirty = false; } }
+    }
+    this.mesh.visible = !far; this.farOn = far;
+  }
+  makeFar() {
+    const n = this.n, off = this.off, live = this.live, col = this.col; let x0 = 1e9, y0 = 1e9, z0 = 1e9;
+    for (let k = 0; k < n; k++) if (live[k]) { if (off[k * 3] < x0) x0 = off[k * 3]; if (off[k * 3 + 1] < y0) y0 = off[k * 3 + 1]; if (off[k * 3 + 2] < z0) z0 = off[k * 3 + 2]; }
+    const key = new Map(), blk = new Int32Array(n).fill(-1), at = [], cnt = [], rgb = [];
+    for (let k = 0; k < n; k++) {
+      if (!live[k]) continue;
+      const ix = Math.round(off[k * 3] - x0) >> 1, iy = Math.round(off[k * 3 + 1] - y0) >> 1, iz = Math.round(off[k * 3 + 2] - z0) >> 1, kk = (ix * 4096 + iy) * 4096 + iz;
+      let j = key.get(kk);
+      if (j === undefined) { j = cnt.length; key.set(kk, j); cnt.push(0); at.push(x0 + ix * 2 + 0.5, y0 + iy * 2 + 0.5, z0 + iz * 2 + 0.5); rgb.push(0, 0, 0); }
+      blk[k] = j; cnt[j]++; rgb[j * 3] += col[k * 3]; rgb[j * 3 + 1] += col[k * 3 + 1]; rgb[j * 3 + 2] += col[k * 3 + 2];
+    }
+    const B = cnt.length, slot = new Int32Array(B).fill(-1); let ns = 0;
+    for (let j = 0; j < B; j++) if (cnt[j] >= 2) slot[j] = ns++;
+    const m = cubeMesh(boxGeo, secMat, Math.max(1, ns));
+    m.name = 'falling sections, far'; m.castShadow = false; m.frustumCulled = false; m.count = ns;
+    for (let j = 0; j < B; j++) {
+      if (slot[j] < 0) continue;
+      _m.makeScale(2, 2, 2).setPosition(at[j * 3], at[j * 3 + 1], at[j * 3 + 2]); m.setMatrixAt(slot[j], _m);
+      m.setColorAt(slot[j], _c.setRGB(rgb[j * 3] / cnt[j], rgb[j * 3 + 1] / cnt[j], rgb[j * 3 + 2] / cnt[j]));
+    }
+    this.farMesh = m; this.blk = blk; this.bcnt = Uint16Array.from(cnt); this.bslot = slot;
+    scene.add(m);
+  }
+  farLose(k) {
+    const j = this.blk[k]; if (j < 0) return;
+    this.blk[k] = -1;
+    if (--this.bcnt[j] === 1 && this.bslot[j] >= 0) { this.farMesh.setMatrixAt(this.bslot[j], ZERO); this.farDirty = true; }
+  }
+  remove() { scene.remove(this.mesh); this.mesh.dispose(); if (this.farMesh) { scene.remove(this.farMesh); this.farMesh.dispose(); this.farMesh = null; } }
   shatter() {
     _m.makeRotationFromQuaternion(this.q);
     const e = _m.elements, off = this.off, big = this.mode !== 'free';
@@ -1378,7 +1435,7 @@ class Section {
       slam((minX + maxX) / 2, (minZ + maxZ) / 2, Math.min(1, 0.25 + this.alive / 5000));
       hooks.impact(Math.min(1, this.n0 / 30000));
     } else dust(this.pos.x, Math.max(1, this.pos.y), this.pos.z, 5, 10);
-    scene.remove(this.mesh); this.mesh.dispose();
+    this.remove();
   }
 }
 
@@ -1393,7 +1450,7 @@ let ga = new Int32Array(1 << 16), gb = new Int32Array(1 << 16), own = new Int16A
 // comes from shifts and not from divisions.
 function spanFill(b) {
   const w = b.x1 - b.x0 + 1, h = b.y1 + 1, d = b.z1 - b.z0 + 1, vol = w * h * d, wd = w * d, id = b.id, x0 = b.x0, z0 = b.z0;
-  if (vol > dist.length) { vis = new Uint8Array(vol); dist = new Uint8Array(vol); qa = new Int32Array(vol); qb = new Int32Array(vol); comp = new Int32Array(vol); ga = new Int32Array(vol); gb = new Int32Array(vol); own = new Int16Array(vol); }
+  if (vol > dist.length) { for (const a of [vis, dist, qa, qb, ga, gb, own]) freeArray(a); vis = new Uint8Array(vol); dist = new Uint8Array(vol); qa = new Int32Array(vol); qb = new Int32Array(vol); comp = new Int32Array(vol); ga = new Int32Array(vol); gb = new Int32Array(vol); own = new Int16Array(vol); }   // (the outgrown ones handed back at once, memory, Safari, 2026-11-30; not comp, which detach() may still be reading while a body it knocks loose is primed)
   dist.fill(255, 0, vol); own.fill(0, 0, vol);
   let nc = 0;
   for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
@@ -1559,7 +1616,7 @@ function sectionRoom(x, z) {
   let worst = -1, wd = NEAR_FX;
   for (let i = 0; i < sections.length; i++) { const q = sections[i], e = fromFocus(q.pos.x, q.pos.z); if (e > wd) { wd = e; worst = i; } }
   if (worst < 0) return false;
-  const q = sections[worst]; sections.splice(worst, 1); scene.remove(q.mesh); q.mesh.dispose();   // gone without a sound: nobody is near it
+  const q = sections[worst]; sections.splice(worst, 1); q.remove();   // gone without a sound: nobody is near it
   return true;
 }
 function detach(b, cells, n) {
@@ -1592,15 +1649,31 @@ function detach(b, cells, n) {
 }
 
 // ---- lifecycle -----------------------------------------------------------
-export function initSim(sc) {
+// upload(meshes), when given, hands a batch of chunk meshes to the graphics card as soon as they are built (main.js
+// uploadNow). Memory (CrazyGames app on iPhones, 2026-11-29): the chunks used to wait for the first frame, so at the end of
+// the build every chunk's arrays (about 170 MB on Paris) were in the page's memory at once, on top of all the build itself
+// was using, the moment the page is closest to iOS's limit. Handed over in batches, each batch's arrays are let go as soon
+// as they are on the card (mesh.js dropArray), so only one batch is held at a time.
+const UP_BYTES = 12 << 20;
+export function initSim(sc, upload = null, lateWorker = false, start = null) {
   scene = sc;
   chunkMat = makeChunkMaterial(); chunkDepth = makeChunkDepthMaterial();
   meshOpts.count = true;
   const t0 = performance.now();
-  for (let k = 0; k < NCX * NCZ; k++) rebuildChunk(k);
+  let batch = [], bytes = 0, tenth = -1;
+  const skip = start ? farSkip(start) : null;
+  for (let k = 0; k < NCX * NCZ; k++) {
+    const tn = Math.floor((k * 10) / (NCX * NCZ)); if (tn !== tenth) { tenth = tn; crumb('mesh ' + tn * 10 + '%'); }   // where a phone that dies here got to
+    if (skip && skip[k]) { nearStale[k] = 1; continue; }   // starts as its far copy (farSkip below)
+    rebuildChunk(k); const m = upload && chunkMesh[k]; if (!m) continue;
+    batch.push(m); bytes += m.geometry.userData.bytes || 0;
+    if (bytes >= UP_BYTES) { upload(batch); batch = []; bytes = 0; }
+  }
+  if (batch.length) upload(batch);
+  if (skip) farRegions(skip, start, upload);
   stats.meshAllMs = Math.round(performance.now() - t0);   // for the playtest reports
   meshOpts.count = false;
-  startMeshWorker();
+  if (!lateWorker) startMeshWorker();   // else main.js starts it with meshWorkerNow() once loading is over (cg.js lowMem)
   for (let i = 1; i < bodies.length; i++) { const b = bodies[i]; b.hung = b.kind !== 'rubble' && b.count > 0 && b.layers0[0] === 0; b.carry.fill(0); }
   eachVoxel((i, m) => { if (!CARRY[m]) return; const o = ownerAt(i), up = i + SXZ; if (ownerAt(up) === o && CARRY[voxAt(up)]) bodies[o].carry[i >> YS] += CARRY[m]; });
   for (let i = 1; i < bodies.length; i++) bodies[i].dCarry = bodies[i].carry.slice();
@@ -1615,6 +1688,42 @@ export function initSim(sc) {
   scene.add(dustP.points); scene.add(fireP.points);
   flashGeo = new THREE.SphereGeometry(1, 16, 10);
   ringGeo = new THREE.RingGeometry(0.9, 1, 64);
+}
+// The far city starts as its far copy (main.js FAR_START: a CrazyGames page on an iPhone or iPad, cg.js lowMem). A chunk
+// well past the half-detail distance from where the monster starts is not built in full: its region's coarse copy is built
+// instead (a quarter or a sixteenth of the faces) and it is marked stale, so it is built in full when it comes near, the
+// far copy staying until then (nearReady), the state freeHiddenNear leaves it in anyway a moment into the round. The full
+// city at its first picture was most of what a New York round sent to the graphics card (2026-11-29: the second round in
+// the CrazyGames app died there). start: { x, z } where the monster starts, d1 and d2 the start step's far-detail
+// distances (LODS in main.js), slack how far from there the monster may really start (an online seat, src/net.js).
+function farSkip(s) {
+  setFocus(s.x, s.z); setLod(s.d1, s.d2);
+  const keep = s.d1 * 1.25 + s.slack + 12, out = new Uint8Array(NCH); let n = 0;
+  for (let k = 0; k < NCH; k++) { const dx = (k % NCX) * 16 + 8 - s.x, dz = ((k / NCX) | 0) * 16 + 8 - s.z; if (dx * dx + dz * dz > keep * keep) { out[k] = 1; n++; } }
+  stats.farStart = n;   // for the playtest reports
+  return n ? out : null;
+}
+function farRegions(skip, s, upload) {
+  // The quarter-detail copy where its 4 x 4 chunks are past d2 even from the nearest seat, else the half-detail one; a region
+  // the start wants at quarter detail that got a half-detail one here is built in the first frames (updateLod), a small one.
+  const two = (s.d2 + s.slack) ** 2, want = new Set();
+  for (let k = 0; k < NCH; k++) {
+    if (!skip[k]) continue;
+    const c = cell(k), r2 = 2 * NRG + up2(c);
+    want.add(regFar(r2) > two ? r2 : NRG + c);
+  }
+  let batch = [], bytes = 0;
+  for (const r of want) {
+    buildRegion(r); const m = upload && regMesh[r]; if (!m) continue;
+    batch.push(m); bytes += m.geometry.userData.bytes || 0;
+    if (bytes >= UP_BYTES) { upload(batch); batch = []; bytes = 0; }
+  }
+  if (batch.length) upload(batch);
+  // Shown now, as from where he starts, so nothing is missing at the first picture. Coming nearer from there is as in a round.
+  updateLod();
+  let held = 0;
+  for (let k = 0; k < NCH; k++) if (skip[k] && !lodNow[k]) { dirty.add(k); held++; }   // not under a far copy after all: built in full in turn
+  stats.farRegions = want.size; stats.farHeld = held;
 }
 export function setParticleScale(h, fov) { const s = h / (2 * Math.tan(fov * Math.PI / 360)); dustP.mat.uniforms.scale.value = s; fireP.mat.uniforms.scale.value = s; }
 export function setShadows(on) { dmesh.castShadow = on; nearShadow = on; for (const m of chunkMesh) if (m) m.castShadow = on; }
@@ -1655,7 +1764,7 @@ export function stepSim(dt) {
     if (++n >= 4 || performance.now() - tc > 4) break;
   }
   lap('sim.bodies');
-  frameSecs.length = 0;
+  frameSecs.length = 0; farBuilds = 2;
   for (let i = sections.length - 1; i >= 0; i--) if (!sections[i].update(dt)) sections.splice(i, 1);
   lap('sim.sections');
   updateDebris(dt); lap('sim.debris');
@@ -1665,6 +1774,7 @@ export function stepSim(dt) {
   flushChunks(4); lap('sim.chunks');
 }
 export function sectionCount() { return sections.length; }
+if (typeof window !== 'undefined') window.__sections = () => sections;   // for tests
 if (typeof window !== 'undefined') window.__secs = () => sections.map((q) => Math.round(fromFocus(q.pos.x, q.pos.z)));   // for tests: how far each falling section is from the action
 export function sectionVoxels() { let n = 0; for (const s of sections) n += s.alive; return n; }
 

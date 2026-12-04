@@ -17,9 +17,12 @@
 //   life     times the tab was hidden, graphics dropped and given back, and what the renderer holds
 // Only when the page came from our own server (http or https): on CrazyGames or a file there is nobody to tell, and the
 // first refused report stops them. ?report=0 turns it off. ?perf=1 also shows the numbers in a corner of the screen.
+import { LOW_MEM } from './lowmem.js';
 export function startReports({ game, quality, renderer, MAP, cars, online, stats = {}, leaving = () => false }) {
   const args = new URLSearchParams(location.search);
-  const on = /^https?:$/.test(location.protocol) && args.get('report') !== '0';
+  // (not from the CrazyGames build: the page comes from their file server, which has no /report; ?report=1 sends them
+  // anyway, for derby/tools/phone.mjs, which serves that build to a phone and takes the reports itself)
+  const on = /^https?:$/.test(location.protocol) && args.get('report') !== '0' && (!(typeof __CG__ !== 'undefined' && __CG__) || args.get('report') === '1');
   const overlay = args.get('perf') === '1';
   if (!on && !overlay) return { frame() {}, drawStart() {}, drawEnd() {} };   // (main.js calls all three every frame)
 
@@ -29,7 +32,7 @@ export function startReports({ game, quality, renderer, MAP, cars, online, stats
   const ua = navigator.userAgent;
   const device = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Macintosh/.test(ua) ? 'Mac' : 'Computer';
   const env = { ua: ua.slice(0, 200), secure: !!window.isSecureContext, cores: navigator.hardwareConcurrency || null, mem: navigator.deviceMemory || null,
-    standalone: !!(navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)) };
+    standalone: !!(navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)), lowmem: LOW_MEM, framed: window.self !== window.top };
   let errors = 0, lastError = '';
   addEventListener('error', (e) => { errors++; lastError = String(e.message || e.type).slice(0, 200); });
   addEventListener('unhandledrejection', (e) => { errors++; lastError = String((e.reason && e.reason.message) || e.reason).slice(0, 200); });

@@ -19,8 +19,12 @@ import { RACE } from '../tuning.js';
 import { PARTS, racerBuild } from '../parts.js';
 
 const RESPAWN = 2.5, COUNT = 3;
-const PRIZE = [300, 200, 120, 80, 50, 30];   // by place, on Normal (each rival you wreck already pays 100 as it happens)
+// by place, on Normal (each rival you wreck already pays 100 as it happens). Raised 2026-12-03 from 300, 200, 120, 80,
+// 50, 30: in a fresh career played through, a race paid 330 to 800 scrap against 1,000 to 3,000 for an arena or a
+// zombie map of the same few minutes, so a podium now pays about what a zombie round does.
+const PRIZE = [1000, 750, 550, 400, 300, 200];
 const CLOSE = 40;                     // seconds the race stays open after the winner finishes
+const CLOSE_MAX = 150;                // online, at most this long, however much slower the player's car (see closeAfter)
 // seconds after the player takes the flag before the results: a moment for the banner, no more (Will, 2026-11-24:
 // "When you win a race, you should get to the screen where you can quit and rerace if you want rather than waiting
 // for everyone to finish"). The card comes up over the race, and the rivals drive on behind it.
@@ -104,6 +108,15 @@ export function makeRace(G) {
   // player's tyres hold better; again each time it comes back from a wreck (a new car is built from the load)
   function tune(c, t) { const S = c.spec; S.top = t.top; S.accel = t.accel; S.turn = t.turn; S.grip = Math.max(S.grip, t.grip); }
   const racer = (c, d) => makeRacer(c, race, { pace: d.pace, grip: d.grip, brake: LV.brake, aim: LV.aim });
+  // how long the race stays open once the first car is home: CLOSE, and online, where each player brings their own car
+  // and the bots are tuned to the host's, as long again as a slower car needs to make up for its top speed, so a truck
+  // racing a supercar still gets to finish (Will, 2026-12-03). Offline the rivals are tuned to the player's car.
+  function closeAfter(w) {
+    const me = recs.find((r) => r.me);
+    if (!G.net || !me || !w || w === me || !w.car.spec || !me.car.spec) return CLOSE;
+    const k = w.car.spec.top / Math.max(1, me.car.spec.top);
+    return Math.min(CLOSE_MAX, CLOSE + w.finishT * Math.max(0, k - 1));
+  }
   const place = (r) => 1 + recs.filter((o) => o !== r && (o.finished ? !r.finished || o.finishT < r.finishT : !r.finished && o.progress > r.progress)).length;
 
   // where a car comes back: at its last gate, on the road and clear of the other cars, facing on round the lap
@@ -207,9 +220,11 @@ export function makeRace(G) {
   }
 
   return {
-    // tests: the player's car drives itself round, as it does after the flag (window.__derby.mode.pilot())
-    pilot() { const m = recs.find((r) => r.me); if (m) m.car.driver = makeRacer(m.car, race, { autopilot: true, pace: 1, grip: 0.9 }); },
+    // tests: the player's car drives itself round, as it does after the flag (window.__derby.mode.pilot()); pilot(true)
+    // also fights, as a rival does (the balance test drives, derby/tools/playtest.cjs)
+    pilot(fight) { const m = recs.find((r) => r.me); if (m) m.car.driver = makeRacer(m.car, race, { autopilot: !fight, pace: 1, grip: 0.9 }); },
     go: 'Race',
+    softWrecks: true,   // main.js bump: a wreck is knocked aside and never stops a car (plow)
     get tip() { return LV.note || ''; },
     get note() { return `${G.MAP.laps || 3} laps, six cars, guns on. ${LV.note} Tuck in behind a car for a tow.`; },
     // the start card's difficulty buttons (main.js)
@@ -265,7 +280,7 @@ export function makeRace(G) {
             const done = r.passed / NG;
             if (done >= LAPS && !r.finished) {
               r.finished = true; r.finishT = raceT; r.place = ++finishers;
-              if (closeT < 0) closeT = CLOSE;
+              if (closeT < 0) closeT = closeAfter(r);
               if (r.me) {
                 G.banner(r.place === 1 ? 'Winner!' : `${ord(r.place)} place`, clock(raceT)); G.sfx.play('ui_go', 1);
                 // (the car drives itself on at the player's own speed: at 0.8 it felt like it had slowed, kids' playtest)
@@ -361,7 +376,7 @@ export function makeRace(G) {
     netTake(c, ex) {
       const r = byCar.get(c); if (!r || !Array.isArray(ex)) return;
       while (r.passed < ex[0]) r.gateT[++r.passed] = raceT;
-      if (ex[1] && !r.finished) { r.finished = true; r.finishT = ex[1]; r.place = ++finishers; if (closeT < 0) closeT = CLOSE; if (phase === 'race') G.toast(`${r.name} finished ${ord(r.place)}`, clock(r.finishT)); }
+      if (ex[1] && !r.finished) { r.finished = true; r.finishT = ex[1]; r.place = ++finishers; if (closeT < 0) closeT = closeAfter(r); if (phase === 'race') G.toast(`${r.name} finished ${ord(r.place)}`, clock(r.finishT)); }
     },
     netCar(c, was) {
       if (phase === 'grid') return;
