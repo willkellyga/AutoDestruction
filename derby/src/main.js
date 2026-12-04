@@ -129,6 +129,7 @@ kindFrom(kindAt, 'backdrop');
 // arrays go to the graphics card and are let go at once instead of all waiting for the first frame (src/sim.js initSim;
 // Monster Mayhem's main.js, the same). ?upearly=0 keeps the old way, for comparing.
 const UP_EARLY = !/[?&]upearly=0/.test(location.search);
+const UP_FINISH = LOW_MEM && !/[?&]upfinish=0/.test(location.search);
 const upScene = new THREE.Scene(), upCam = new THREE.OrthographicCamera();
 upScene.matrixWorldAutoUpdate = false;
 upScene.overrideMaterial = new THREE.ShaderMaterial({ vertexShader: 'void main() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }', fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }' });
@@ -138,6 +139,11 @@ function uploadNow(meshes) {
   for (const m of meshes) { m.frustumCulled = false; m.visible = true; }
   upScene.children = meshes;
   try { renderer.render(upScene, upCam); } catch (e) { /* drawn with the first frame instead */ }
+  // On a page short of memory, wait for the graphics side to take each batch before building the next. Safari hands
+  // the arrays to its graphics process as copies, and with the whole build in one go those piled up: Empire City's
+  // page went from 180 to 664 MB at the end of its build in the iPhone Simulator, against 483 with no early sending
+  // (2026-12-04). ?upfinish=0 leaves it out, for comparing.
+  if (UP_FINISH) { try { renderer.getContext().finish(); } catch (e) { /* lost context: nothing waiting */ } }
   upScene.children = [];
   meshes.forEach((m, i) => { m.frustumCulled = true; m.visible = shown[i]; });
   renderer.autoClear = clear;
@@ -2141,7 +2147,11 @@ spawnPlayer();
 followSun(player.x, player.z);
 // the loading screen (page.html) goes once a frame is drawn; the sounds were asked for at the top and play as they arrive
 music.fetchMusic();
-if (LOW_MEM) setTimeout(meshWorkerNow, 1500);   // (the meshing worker's copy of the world, after the build's peak: lowmem.js)
+// On a page short of memory (lowmem.js) the meshing worker is not started: it needs its own copy of the world, and in the
+// iPhone Simulator Empire City held 443 MB in play without it against 485 with it, loaded in 14 s against 18, and its
+// first seconds ran smoother (2026-12-04). Changed chunks are meshed here instead, inside flushChunks' time budget.
+// ?mw=1 starts it anyway, after the build's peak as before.
+if (LOW_MEM && /[?&]mw=1/.test(location.search)) setTimeout(meshWorkerNow, 1500);
 if (window.__adLoad) window.__adLoad.built(() => sfxCount); else { const l = $('loading'); if (l) l.hidden = true; }
 if (CG) {
   cg.loading(false);
