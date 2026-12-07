@@ -35,3 +35,16 @@ export function midgame({ pause, resume }) {
 // so memory grew by a map's worth at every map change until iOS stopped the page (Will's iPhone, 2026-12-04: killed at
 // 2,048 MB on the fourth map; the iPhone Simulator: 377, 770, 1,113, 1,262 MB over four maps). So it is taken back here.
 export function forget() { try { const c = window.mmCG; if (c && c.forget) c.forget(); else if (c && Array.isArray(c.listeners)) c.listeners.length = 0; } catch (e) { /* not our host */ } }
+
+// ---- Online with Friends (docs.crazygames.com/sdk/game, multiplayer; read 2026-12-07) ----------------------------------
+// A friends' room is told to CrazyGames (updateRoom) for as long as the player is in it: on its lobby (net.js makeLobby)
+// and in its rounds (net.js makeNet), so their Join and Invite buttons and the friends list put friends straight into it.
+// Its invite link is theirs (inviteLink) and opens the game on CrazyGames with { room, map }; the host page
+// (build-crazygames.mjs) reads that, and their join-room listener, and opens the room's lobby. A party leader
+// (isInstantMultiplayer) lands in a new friends' room (?party=1). Anywhere else (home, solo, a quick round) the player
+// has left it (leftRoom). The host page keeps which room it said, so saying the same thing again costs nothing.
+const H = () => (cgOn() && window.mmCG && window.mmCG.room ? window.mmCG : null);
+export function cgRoom(code, map, joinable = true) { const C = H(); if (C && code) C.room({ roomId: code, isJoinable: !!joinable, inviteParams: { room: code, map: map || '' } }); }
+export function cgLeft() { const C = H(); if (C) C.leftRoom(); }
+// CrazyGames' link into the room, or '' off CrazyGames
+export function cgInvite(code, map) { const C = H(); if (!C || !C.invite) return ''; try { return C.invite({ room: code, map: map || '' }) || ''; } catch (e) { return ''; } }

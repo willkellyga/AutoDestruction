@@ -210,6 +210,8 @@ button.alt:hover { background: rgba(255,255,255,0.16); }
 /* online (net.js): the row under Start, and the room's panel in place of the card's middle while it is open */
 #online { margin: 16px auto 0; padding-top: 12px; border-top: 1px solid var(--edge); max-width: 520px; }
 #online[hidden], #lobby[hidden], #lb-modes[hidden], #lb-start[hidden] { display: none; }
+#lb-link { display: block; width: 100%; box-sizing: border-box; margin-top: 8px; font: 12px var(--f-ui); padding: 5px 6px; color: var(--ink); background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.2); }
+#lb-link[hidden] { display: none; }
 #online .on-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; align-items: center; }
 /* 16px on purpose: iOS zooms the whole page in on a text box with smaller type and leaves it zoomed, so the screen then slides side to side */
 #online input { pointer-events: auto; font: 600 16px var(--f-ui); color: var(--ink); background: rgba(0,0,0,0.35); border: 2px solid rgba(255,255,255,0.25); border-radius: 6px; padding: 7px 9px; width: 130px; }
@@ -854,6 +856,7 @@ body.racing.touch #hint { top: 128px; }
       <div id="lb-modes" hidden></div>
       <div id="lb-list"></div>
       <div class="row"><button class="alt" id="lb-leave">Leave</button><button class="alt" id="lb-copy">Copy link</button><button class="go" id="lb-start" hidden>Start</button></div>
+      <input id="lb-link" readonly hidden aria-label="Invite link">
     </div>
   </div>
   <div class="note rotate">Turn your phone sideways for the widest view</div>

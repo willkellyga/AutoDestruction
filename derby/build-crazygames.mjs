@@ -53,6 +53,13 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0;display:block;back
   C.gameplay = (on) => { on = !!on; if (on === C.playing) return; C.playing = on; call((s) => (on ? s.game.gameplayStart() : s.game.gameplayStop())); };
   C.loading = (on) => { on = !!on; if (on === C.loadingOn) return; C.loadingOn = on; call((s) => (on ? s.game.loadingStart() : s.game.loadingStop())); };
   C.happy = () => call((s) => s.game.happytime());
+  // Online with Friends (derby/src/cgame.js cgRoom): the friends' room the player is in, told once per change; leftRoom
+  // only when one was said
+  C.inRoom = '';
+  C.invite = (params) => { let u = ''; call((s) => { u = s.game.inviteLink(params); }); return u; };
+  C.inviteParam = (k) => { let v = null; call((s) => { v = s.game.getInviteParam(k); }); return v; };
+  C.room = (o) => { const k = JSON.stringify(o); if (k === C.inRoom) return; C.inRoom = k; call((s) => { if (s.game.updateRoom) s.game.updateRoom(o); }); };
+  C.leftRoom = () => { if (!C.inRoom) return; C.inRoom = ''; call((s) => { if (s.game.leftRoom) s.game.leftRoom(); }); };
   // a video ad: cb.started() when it starts, cb.done(played) when it is over, played or not (no fill, too soon, an error)
   C.ad = (type, cb) => {
     let over = false; const done = (ok) => { if (over) return; over = true; try { cb.done && cb.done(ok); } catch (e) { /* the frame went */ } };
@@ -72,14 +79,42 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0;display:block;back
     try { SDK.user.addAuthListener((u) => { C.user = u || null; const f = document.querySelector('iframe'); if (f) f.src = 'game.html'; }); } catch (e) { /* no accounts here */ }
     C.loading(true);
   })();
-  C.ready.then(() => {
-    const f = document.createElement('iframe');
+  // the game's address in the frame, for a friends' room: its lobby (?map=<map>&room=<code>)
+  const ROOM = /^[A-Za-z]{4}$/, MAPID = /^[a-z]{2,16}$/;
+  const roomPage = (room, map) => '?map=' + (MAPID.test(map || '') ? map : 'arena') + '&room=' + room.toUpperCase();
+  // A refresh of the CrazyGames page starts this page again with no address of its own, so a player in a friends' room
+  // (its lobby or one of its rounds) is remembered in this tab for as long as the server keeps a room nobody is in
+  // (relay.mjs FRIENDS_KEEP, 10 minutes), and comes back to it. Anywhere else (home, solo, quick rounds) forgets it.
+  const KEEP = 600000;
+  const inFriends = (q) => /[?&]room=[A-Za-z]{4}(&|$)/.test(q) || (/[?&]r=[A-Za-z]{4}(&|$)/.test(q) && !/[?&]quick=1/.test(q));
+  // (read on each page load, each time the game says its room, and on the way out; only a page load in no room, or
+  // leaving the room, forgets it: on the way out the frame may already show nothing)
+  const keep = (load) => { try { const q = frame && frame.contentWindow.location.search;
+    if (typeof q === 'string' && inFriends(q)) sessionStorage.adCgRoom = JSON.stringify({ q, at: Date.now() }); else if (load) sessionStorage.removeItem('adCgRoom'); } catch (e) { /* not ours */ } };
+  const kept = () => { try { const k = JSON.parse(sessionStorage.adCgRoom || 'null'); return k && typeof k.q === 'string' && Date.now() - k.at < KEEP && inFriends(k.q) && /^[?][A-Za-z0-9_=&.-]*$/.test(k.q) ? k.q : null; } catch (e) { return null; } };
+  addEventListener('pagehide', () => keep(false));
+  const said = C.room; C.room = (o) => { said(o); keep(false); };
+  const left = C.leftRoom; C.leftRoom = () => { left(); try { sessionStorage.removeItem('adCgRoom'); } catch (e) { /* none */ } };
+  let frame = null;
+  const show = (q) => { if (frame) { frame.src = 'game.html' + q; return; }
+    const f = frame = document.createElement('iframe');
     f.allow = 'autoplay; screen-wake-lock; gamepad; clipboard-write';
-    f.src = 'game.html' + location.search;
+    f.src = 'game.html' + q;
     f.addEventListener('load', () => {
       try { const P = f.contentWindow.Function.prototype; C.listeners = C.listeners.filter((fn) => Object.getPrototypeOf(fn) === P); } catch (e) { C.listeners = []; }
+      keep(true);
       try { f.contentWindow.focus(); } catch (e) { /* not ours */ } document.getElementById('wait').hidden = true; });
     document.body.appendChild(f);
+  };
+  C.ready.then(() => {
+    // a friend's invite link (C.invite({ room, map })), or their Join button, opens that friends' room
+    const room = C.inviteParam('room'), map = C.inviteParam('map');
+    // and so does a join while the game is already open (an invite notification, the friends list): the page in the frame
+    // goes (its own pagehide lets it go, derby/src/leave.js), and the room's lobby loads
+    if (C.on) try { C.sdk.game.addJoinRoomListener((p) => { const r = p && p.room; if (r && ROOM.test(r)) show(roomPage(r, p.map)); }); } catch (e) { /* none */ }
+    // a party leader starting the game from CrazyGames (isInstantMultiplayer): straight into a new friends' room
+    let instant = false; try { instant = C.on && !!C.sdk.game.isInstantMultiplayer; } catch (e) { instant = false; }
+    show(room && ROOM.test(room) ? roomPage(room, map) : kept() || (instant ? '?map=arena&party=1' : location.search));
   });
 })();
 </script></body></html>
