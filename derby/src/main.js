@@ -1467,6 +1467,7 @@ function homeFree() {
 }
 function showHome() {
   intoRoom();
+  if (lobby && lobby.state) lobby.shut();   // (out of a friends' room on the way home: it was still a member, and on CrazyGames still joinable)
   game.state = 'garage'; game.home = true; game.garageFrom = null;
   $('menu').hidden = true; $('over').hidden = true; $('dead').hidden = true; $('hint').classList.remove('on');
   drawHome(); $('home').hidden = false;
@@ -2161,7 +2162,7 @@ if (net) net.ready_();
   let brief = ''; try { brief = sessionStorage.getItem(BRIEF) || ''; sessionStorage.removeItem(BRIEF); } catch (e) { /* home */ }
   // (?online=quick, the old way back from a quick round, is the one tap now)
   const quickLink = !net && /[?&]online=quick/.test(location.search) && lobby && MAPS.some((m) => m.id === MAP.id);
-  if (!net) cardAs(/[?&]room=/.test(location.search) ? 'friends' : brief === 'online' || brief === 'friends' ? brief : brief ? 'solo' : 'both');
+  if (!net) cardAs(/[?&](room|party)=/.test(location.search) ? 'friends' : brief === 'online' || brief === 'friends' ? brief : brief ? 'solo' : 'both');
   if (quickLink) goOnline(MAP.id);
   else if (net || brief || /[?&](room|online|map)=/.test(location.search)) $('menu').hidden = false;
   else if (!save.played && MAP.mode === 'brawl') firstVisit(); else showHome();

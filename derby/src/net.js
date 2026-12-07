@@ -23,7 +23,7 @@
 //
 // Without ?mp= in the address none of the round half runs, and the game is as it was.
 import { leavePage } from './leave.js';
-import { CG, cg } from './cgame.js';
+import { CG, cg, cgRoom, cgLeft, cgInvite } from './cgame.js';
 const Q = new URLSearchParams(location.search);
 export const ROUND = (Q.get('mp') || '').replace(/[^a-z0-9]/gi, '').slice(0, 16);
 const HOST0 = Q.get('h') || '';
@@ -101,8 +101,8 @@ export function quickPlay(mode, fail = () => {}) {
 // ---- the lobby: on the start card ----------------------------------------------------------------------------------
 export function makeLobby({ $, MAP, onOpen, onShut, onQuick, onFail }) {
   const url = serverUrl();
-  const box = $('online'); if (!box) return null;
-  if (!url || ROUND || !MODES.includes(modeKey(MAP.id))) { box.hidden = true; return null; }
+  const box = $('online'); if (!box) { if (!ROUND) cgLeft(); return null; }
+  if (!url || ROUND || !MODES.includes(modeKey(MAP.id))) { box.hidden = true; if (!ROUND) cgLeft(); return null; }
   box.hidden = false;
   const nameEl = $('on-name'), panel = $('lobby'), list = $('lb-list'), title = $('lb-title'), sub = $('lb-sub'), startB = $('lb-start'), modesEl = $('lb-modes'), codeIn = $('on-code');
   nameEl.value = (CG && cg.userName()) || myName() || ('Driver ' + (100 + Math.floor(Math.random() * 900)));
@@ -121,11 +121,21 @@ export function makeLobby({ $, MAP, onOpen, onShut, onQuick, onFail }) {
     title.textContent = 'Finding a room...'; sub.textContent = ''; list.innerHTML = ''; startB.hidden = true; modesEl.hidden = true;
     if (!ws) connect(); else send({ t: 'join', room: w });
   }
-  function shut() { want = null; st = null; panel.hidden = true; send({ t: 'leave' }); onShut && onShut(); }
+  function shut() { want = null; st = null; panel.hidden = true; send({ t: 'leave' }); cgLeft(); said = ''; if ($('lb-link')) $('lb-link').hidden = true; onShut && onShut(); }
+  // a friends' room: its address is this page's (so a reload, or the CrazyGames page's own reload, comes back to it, and
+  // not to a second new room from ?party=1), and CrazyGames is told (cgame.js cgRoom), joinable while it has a seat
+  let said = '';
+  function inRoom() {
+    const R = st.room; if (R.kind !== 'friends') return;
+    const k = R.code + ':' + (st.players.length < R.max);
+    if (k === said) return; said = k;
+    try { history.replaceState(history.state, '', where(MAP.id, { room: R.code })); } catch (e) { /* stays */ }
+    cgRoom(R.code, st.pick, st.players.length < R.max);
+  }
   function onMsg(m) {
-    if (m.t === 'lobby') { st = m; if (m.room.kind === 'friends') want = m.room.code; draw(); }
-    else if (m.t === 'nosuch') { title.textContent = `No room ${m.code}`; sub.textContent = 'Check the code and try again.'; want = null; }
-    else if (m.t === 'full') { title.textContent = `Room ${m.code} is full`; sub.textContent = ''; want = null; }
+    if (m.t === 'lobby') { st = m; if (m.room.kind === 'friends') want = m.room.code; inRoom(); draw(); }
+    else if (m.t === 'nosuch') { title.textContent = `No room ${m.code}`; sub.textContent = 'Check the code and try again.'; want = null; cgLeft(); }
+    else if (m.t === 'full') { title.textContent = `Room ${m.code} is full`; sub.textContent = ''; want = null; cgLeft(); }
     else if (m.t === 'busy') { title.textContent = 'The server is full'; sub.textContent = 'Try again in a minute.'; want = null; }
     else if (m.t === 'go') {
       gone = true; title.textContent = `Starting: ${MODE_NAME[m.map] || m.map}`; sub.textContent = 'Loading the map...';
@@ -156,13 +166,31 @@ export function makeLobby({ $, MAP, onOpen, onShut, onQuick, onFail }) {
   $('on-join').addEventListener('click', () => { const c = codeIn.value.replace(/[^a-z]/gi, '').toUpperCase().slice(0, 4); if (c.length === 4) open(c); else codeIn.focus(); });
   codeIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('on-join').click(); e.stopPropagation(); });
   nameEl.addEventListener('keydown', (e) => e.stopPropagation());
+  if ($('lb-link')) $('lb-link').addEventListener('keydown', (e) => e.stopPropagation());
   $('lb-leave').addEventListener('click', shut);
   startB.addEventListener('click', () => send({ t: 'start' }));
-  $('lb-copy').addEventListener('click', () => { if (!st) return; const u = where(st.pick, { room: st.room.code }); try { navigator.clipboard.writeText(u); $('lb-copy').textContent = 'Link copied'; setTimeout(() => { $('lb-copy').textContent = 'Copy link'; }, 1500); } catch (e) { prompt('The link', u); } });
+  // Copy link: on CrazyGames their invite link (it opens the game there, straight into this room), elsewhere this page's
+  // own. The link is shown under the buttons too, to copy by hand: in CrazyGames' frame the clipboard may be refused.
+  $('lb-copy').addEventListener('click', () => {
+    if (!st || st.room.kind !== 'friends') return;
+    const u = cgInvite(st.room.code, st.pick) || where(st.pick, { room: st.room.code }), box = $('lb-link');
+    if (box) { box.value = u; box.hidden = false; }
+    const copied = () => { $('lb-copy').textContent = 'Link copied'; setTimeout(() => { $('lb-copy').textContent = 'Copy link'; }, 1500); };
+    let ok = false;
+    try { const a = document.createElement('textarea'); a.value = u; a.setAttribute('readonly', ''); a.style.cssText = 'position:fixed;left:-9999px;top:0'; document.body.appendChild(a); a.select(); ok = document.execCommand('copy'); a.remove(); } catch (e) { ok = false; }
+    if (ok) copied();
+    else if (navigator.clipboard) navigator.clipboard.writeText(u).then(copied, () => { if (box) box.select(); });
+    else if (box) box.select();
+  });
   setInterval(() => { if (st && st.room.kind === 'quick' && st.room.startIn > 0) { st.room.startIn = Math.max(0, st.room.startIn - 250); draw(); } }, 250);
   // came back from a round, or opened a shared link: straight into the room
   const back = Q.get('room') ? Q.get('room').replace(/[^a-z]/gi, '').toUpperCase().slice(0, 4) : '';
   if (back) setTimeout(() => open(back), 50);
+  // a CrazyGames party leader (their isInstantMultiplayer: build-crazygames.mjs opens ?party=1): a new friends' room at
+  // once, where the friends they invite land
+  else if (Q.get('party') === '1') setTimeout(() => open('new:' + MAP.id), 50);
+  // anywhere else this page is in no room yet (CrazyGames is told so)
+  else cgLeft();
   return { open, shut, get state() { return st; } };
 }
 
@@ -196,6 +224,9 @@ export function makeNet(o) {
     ws.onclose = () => { ws = null; if (!closed) setTimeout(connect, 1200); };
   }
   connect();
+  // a friends' round is still that room on CrazyGames (friends who join it wait in its lobby for the next round); a quick
+  // round is no room of theirs
+  if (ROOM && !QUICK) cgRoom(ROOM, o.MAP.id); else cgLeft();
   // In the background the page stops drawing: the others are told, and a host's bots move to another device soon after
   document.addEventListener('visibilitychange', () => { if (welcomed) send({ t: 'away', on: document.visibilityState === 'hidden' }); });
   const sendReady = () => send({ t: 'ready', len: o.mode.netLen || undefined });
