@@ -24,8 +24,8 @@ primary_region = 'iad'
 
   [http_service.concurrency]
     type = 'connections'
-    hard_limit = 250
-    soft_limit = 200
+    hard_limit = 500
+    soft_limit = 400
 
   [[http_service.checks]]
     interval = '30s'
@@ -34,6 +34,7 @@ primary_region = 'iad'
     method = 'GET'
     path = '/healthz'
 
+# A dedicated core (load test 2026-12-13: the shared CPU slowed past about 220 players, and 250 connections was the wall)
 [[vm]]
-  size = 'shared-cpu-1x'
-  memory = '512mb'
+  size = 'performance-1x'
+  memory = '2gb'
