@@ -1,0 +1,70 @@
+# Load test of the live online server (derby/tools/loadtest.mjs) from a GitHub machine, which can reach fly.dev.
+# Pretend players named "Load NNN" play quick play and friends' rooms in every mode, in stages, and the server's /stats,
+# its machine and its log are read before and after. Run it by hand from the Actions tab (Run workflow), with the stages
+# as "players:seconds" pairs.
+name: Load test (live server)
+on:
+  workflow_dispatch:
+    inputs:
+      stages:
+        description: 'players:seconds, space separated'
+        default: '30:120 120:180 220:300 270:90'
+      url:
+        description: 'server'
+        default: 'wss://auto-destruction.fly.dev/ws'
+  push:
+    branches: [claude/project-thread-0t1pkf]
+    paths: [.github/workflows/loadtest.yml, derby/tools/loadtest.mjs]
+concurrency: { group: loadtest, cancel-in-progress: false }
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      URL: ${{ inputs.url || 'wss://auto-destruction.fly.dev/ws' }}
+      STAGES: ${{ inputs.stages || '30:120 120:180 220:300 270:90' }}
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+        continue-on-error: true
+      - name: "Before - health, stats, page, machine"
+        continue-on-error: true
+        run: |
+          H=$(echo "$URL" | sed -E 's#^wss?://##; s#/ws$##')
+          echo "nproc $(nproc)"
+          curl -sS -m 10 -w '  healthz %{http_code} in %{time_total}s\n' https://$H/healthz
+          curl -sS -m 10 https://$H/stats; echo
+          curl -sS -m 30 -o /dev/null -H 'accept-encoding: br' -w '  page %{http_code} %{size_download} bytes (br) in %{time_total}s, connect %{time_connect}s\n' https://$H/
+          curl -sSI -m 10 https://$H/ | grep -iE 'etag|cache-control|content-encoding|server|fly-request' || true
+          flyctl status -a auto-destruction || true
+          flyctl machine list -a auto-destruction || true
+      - name: Stages
+        run: |
+          mkdir -p out; i=0
+          for s in $STAGES; do
+            i=$((i+1)); P=${s%%:*}; S=${s##*:}; R=$(( P / 4 )); if [ $R -lt 10 ]; then R=10; fi; PR=$(( P > 100 ? 2 : 1 ))
+            echo "::group::Stage $i: $P players for $S s"
+            node derby/tools/loadtest.mjs --url "$URL" --players $P --secs $S --ramp $R --round 75 --arena 90 --procs $PR --json out/stage$i-$P.json | grep -v '^ "'
+            echo "::endgroup::"
+            sleep 40   # let the rounds close before the next stage
+          done
+      - name: Results
+        if: always()
+        run: |
+          node -e '
+            const fs=require("fs");for(const f of fs.readdirSync("out").sort()){const j=JSON.parse(fs.readFileSync("out/"+f));
+            console.log(f, JSON.stringify({players:j.players,rounds:j.rounds,begins:j.begins,gos:j.gos,hellos:j.hellos,connFail:j.connFail,dropped:j.dropped,busy:j.busy,noround:j.noround,lost:j.lost,got:j.got,go:j.go,begin:j.begin,ping:j.ping,relayMs:j.relayMs,serverPeak:j.serverPeak,errors:j.errors.slice(0,8)}));}' || true
+      - name: "After - stats, machine, log"
+        if: always()
+        continue-on-error: true
+        run: |
+          H=$(echo "$URL" | sed -E 's#^wss?://##; s#/ws$##')
+          sleep 30; curl -sS -m 10 https://$H/stats; echo
+          flyctl machine list -a auto-destruction || true
+          flyctl logs -a auto-destruction --no-tail 2>/dev/null | tail -n 150 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: loadtest-results, path: out/ }
