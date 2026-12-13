@@ -1,7 +1,8 @@
 # Load test of the live online server (derby/tools/loadtest.mjs) from a GitHub machine, which can reach fly.dev.
 # Pretend players named "Load NNN" play quick play and friends' rooms in every mode, in stages, and the server's /stats,
 # its machine and its log are read before and after. Run it by hand from the Actions tab (Run workflow), with the stages
-# as "players:seconds" pairs.
+# as "players:seconds" pairs. First run, 2026-12-13 (30, 120, 220, 270 players): fine to about 200 at once; past
+# that Fly's 250-connection limit in fly.toml (http_service.concurrency) turns new connections away.
 name: Load test (live server)
 on:
   workflow_dispatch:
@@ -12,9 +13,6 @@ on:
       url:
         description: 'server'
         default: 'wss://auto-destruction.fly.dev/ws'
-  push:
-    branches: [claude/project-thread-0t1pkf]
-    paths: [.github/workflows/loadtest.yml, derby/tools/loadtest.mjs]
 concurrency: { group: loadtest, cancel-in-progress: false }
 jobs:
   load:
